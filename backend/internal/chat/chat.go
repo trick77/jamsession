@@ -1,0 +1,273 @@
+// Package chat is the conversation of a song: it takes what the user says, lets a language model decide what to
+// do about it, does that through the studio and the recording queue, and writes the result into the thread.
+//
+// Nothing of the model's own messages is kept. Every turn is rebuilt from the thread, so the thread is the only
+// truth and a restart loses no context.
+package chat
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+	"sync"
+
+	"github.com/trick77/toolkit/llmwire"
+
+	"github.com/trick77/jamsession/backend/internal/api"
+	"github.com/trick77/jamsession/backend/internal/store"
+	"github.com/trick77/jamsession/backend/internal/studio"
+)
+
+// Store is what the conversation needs of the database. *store.Store is one.
+type Store interface {
+	Song(ctx context.Context, id string) (store.Song, error)
+	Songs(ctx context.Context) ([]store.Song, error)
+	Artists(ctx context.Context) ([]store.Artist, error)
+	Thread(ctx context.Context, songID string) (store.Thread, error)
+	AddItem(ctx context.Context, it store.Item) (store.Item, error)
+	AddLyrics(ctx context.Context, songID, body, language string) (store.Lyrics, error)
+	AddStyle(ctx context.Context, st store.Style) (store.Style, error)
+	UseLyrics(ctx context.Context, songID, lyricsID string) error
+	UseStyle(ctx context.Context, songID, styleID string) error
+	SetTitle(ctx context.Context, songID, title string) error
+	SetArtist(ctx context.Context, songID, artist string) error
+	AddExclusion(ctx context.Context, songID, text string) (store.Exclusion, error)
+	RemoveExclusion(ctx context.Context, id string) error
+	AddRun(ctx context.Context, r store.Run) error
+}
+
+// Studio writes lyrics, styles and names. *studio.Studio is one.
+type Studio interface {
+	Draft(ctx context.Context, req studio.DraftRequest) (studio.Draft, error)
+	RewriteLyrics(ctx context.Context, req studio.LyricsRequest) (studio.Lyrics, error)
+	ChangeStyle(ctx context.Context, req studio.StyleRequest) (store.Style, error)
+	SuggestNames(ctx context.Context, req studio.NamesRequest) ([]string, error)
+}
+
+// LLM is the language model that holds the conversation. *llmwire.Client is one.
+type LLM interface {
+	Chat(ctx context.Context, req llmwire.ChatRequest) (*llmwire.ChatResponse, []llmwire.Warning, error)
+}
+
+// Config is what a Chat is built from. Every field but Log is required.
+type Config struct {
+	Store    Store
+	Studio   Studio
+	Recorder api.Recorder
+	Notifier api.Notifier
+	// LLM holds the conversation with the model of the registry id Model.
+	LLM   LLM
+	Model string
+	Log   *slog.Logger
+}
+
+// RoleChat is the role under which the conversation's calls are recorded.
+const RoleChat = "chat"
+
+// Errors of Say.
+var (
+	// ErrEmpty refuses a message that says nothing.
+	ErrEmpty = errors.New("chat: empty message")
+	// ErrClosed refuses a message after Shutdown.
+	ErrClosed = errors.New("chat: shutting down")
+)
+
+// Chat answers what users say, one answer per song at a time. It implements api.Talker.
+type Chat struct {
+	store  Store
+	studio Studio
+	rec    api.Recorder
+	notify api.Notifier
+	llm    LLM
+	model  string
+	log    *slog.Logger
+
+	// base is cancelled when Shutdown runs out of patience; every answer hangs off it.
+	base context.Context
+	stop context.CancelFunc
+
+	mu     sync.Mutex
+	lines  map[string]*line // by song; present while the song has an answer running or waiting
+	closed bool
+	wg     sync.WaitGroup // the goroutines that answer, and Says in flight
+}
+
+var _ api.Talker = (*Chat)(nil)
+
+// line is one song's messages waiting for their answer.
+type line struct {
+	waiting []job
+	// cancel stops the answer being written; nil between answers.
+	cancel context.CancelFunc
+}
+
+// job is a stored message that wants an answer.
+type job struct {
+	item store.Item
+	msg  api.Message
+}
+
+// New builds the conversation.
+func New(cfg Config) *Chat {
+	if cfg.Log == nil {
+		cfg.Log = slog.Default()
+	}
+	base, stop := context.WithCancel(context.Background())
+	return &Chat{
+		store: cfg.Store, studio: cfg.Studio, rec: cfg.Recorder, notify: cfg.Notifier,
+		llm: cfg.LLM, model: cfg.Model, log: cfg.Log,
+		base: base, stop: stop, lines: map[string]*line{},
+	}
+}
+
+// Say stores the message in the song's thread and answers it in the background. A message that arrives while the
+// song's answer is being written waits for it.
+func (c *Chat) Say(ctx context.Context, songID string, msg api.Message) error {
+	msg.Text = strings.TrimSpace(msg.Text)
+	if msg.Text == "" {
+		return ErrEmpty
+	}
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return ErrClosed
+	}
+	c.wg.Add(1) // Shutdown waits until this message is either refused or in its line
+	c.mu.Unlock()
+	defer c.wg.Done()
+
+	if _, err := c.store.Song(ctx, songID); err != nil {
+		return err
+	}
+	data := ""
+	if len(msg.Marks) > 0 {
+		raw, err := json.Marshal(map[string]any{"marks": msg.Marks})
+		if err != nil {
+			return err
+		}
+		data = string(raw)
+	}
+	item, err := c.store.AddItem(ctx, store.Item{SongID: songID, Kind: store.ItemUser, Text: msg.Text, Data: data})
+	if err != nil {
+		return err
+	}
+	c.notify.Changed(songID)
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	l := c.lines[songID]
+	if l == nil {
+		l = &line{}
+		c.lines[songID] = l
+		c.wg.Add(1)
+		go c.work(songID)
+	}
+	l.waiting = append(l.waiting, job{item: item, msg: msg})
+	return nil
+}
+
+// Cancel stops the answer being written for the song and drops the messages waiting behind it: who says stop
+// does not want the next answer to start instead.
+func (c *Chat) Cancel(songID string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	l := c.lines[songID]
+	if l == nil {
+		return
+	}
+	l.waiting = nil
+	if l.cancel != nil {
+		l.cancel()
+	}
+}
+
+// Shutdown takes no more messages and waits for the answers being written and waiting. When ctx ends first it
+// stops them, waits for that, and returns ctx's error.
+func (c *Chat) Shutdown(ctx context.Context) error {
+	c.mu.Lock()
+	c.closed = true
+	c.mu.Unlock()
+
+	done := make(chan struct{})
+	go func() {
+		c.wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		c.stop()
+		<-done
+		return ctx.Err()
+	}
+}
+
+// work answers the song's messages one after the other and ends when none waits.
+func (c *Chat) work(songID string) {
+	defer c.wg.Done()
+	for {
+		c.mu.Lock()
+		l := c.lines[songID]
+		if len(l.waiting) == 0 || c.base.Err() != nil {
+			delete(c.lines, songID)
+			c.mu.Unlock()
+			return
+		}
+		j := l.waiting[0]
+		l.waiting = l.waiting[1:]
+		ctx, cancel := context.WithCancel(c.base)
+		l.cancel = cancel
+		c.mu.Unlock()
+
+		c.answer(ctx, songID, j)
+
+		c.mu.Lock()
+		l.cancel = nil
+		c.mu.Unlock()
+		cancel()
+	}
+}
+
+// answer runs one turn and, when it fails, leaves a note in the thread: a plain sentence and the message to send
+// again. Why it failed goes to the log only.
+func (c *Chat) answer(ctx context.Context, songID string, j job) {
+	err := c.safeTurn(ctx, songID, j)
+	if err == nil {
+		return
+	}
+	text, fix := sayFailed, j.msg.Text
+	switch {
+	case ctx.Err() != nil:
+		text = sayStopped
+		c.log.InfoContext(ctx, "chat: answer stopped", "song", songID)
+	case errors.Is(err, studio.ErrLyricsTooLong):
+		text, fix = sayTooLong, fixTooLong
+		c.log.WarnContext(ctx, "chat: turn failed", "song", songID, "err", err)
+	default:
+		c.log.ErrorContext(ctx, "chat: turn failed", "song", songID, "err", err)
+	}
+	data, _ := json.Marshal(map[string]string{"fix": fix})
+	// The note is written even though the turn's context may be over.
+	_, err = c.store.AddItem(context.WithoutCancel(ctx), store.Item{
+		SongID: songID, Kind: store.ItemNote, Text: text, Data: string(data),
+	})
+	if err != nil {
+		c.log.ErrorContext(ctx, "chat: writing the note", "song", songID, "err", err)
+		return
+	}
+	c.notify.Changed(songID)
+}
+
+// safeTurn is turn, with a panic turned into a failed turn: one bad answer must not take the app down.
+func (c *Chat) safeTurn(ctx context.Context, songID string, j job) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("chat: panic in turn: %v", r)
+		}
+	}()
+	return c.turn(ctx, songID, j)
+}

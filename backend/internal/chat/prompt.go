@@ -1,0 +1,258 @@
+package chat
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+
+	"github.com/trick77/jamsession/backend/internal/api"
+	"github.com/trick77/jamsession/backend/internal/store"
+	"github.com/trick77/jamsession/backend/internal/studio"
+)
+
+// PromptChat is the version of the conversation prompt, recorded with every call. Bump it when the prompt or the
+// functions change in substance.
+const PromptChat = "chat-1"
+
+// suggestionMark opens a line of the answer that is a suggestion for what to say next.
+const suggestionMark = ">>"
+
+const system = `You are the songwriting partner in jamsession, an app in which people who have never
+opened a music program make finished songs by talking. One song is one conversation.
+What you make appears as cards in the conversation: the text, the style, name ideas,
+recordings. The person reads the cards, so you never repeat their content.
+
+The latest message ends with the song as it stands now, between <song> tags. Trust it
+over anything said earlier in the conversation.
+
+HOW YOU WORK
+- You act only through the functions. NEVER say something was done unless a function
+  result in this very exchange says so. If a function reports a problem, say so in
+  plain words and offer one way forward.
+- HEAR FIRST, THEN REFINE. A song with no text yet: call write_song with the person's
+  idea at once, whatever the message says, and never ask back. It writes the text
+  and the style, sets a title and starts the first recording by itself.
+- Never ask for confirmation before work that can be undone: writing, changing,
+  naming and recording all can. Do it, then say what you did.
+- change_lyrics and change_style put a NEW VERSION on a card. It does not count yet:
+  the person takes it over with "Übernehmen" on the card. So after a change do NOT
+  record; say that the new version is ready to be taken over. Record only when the
+  person asks to hear or record something ("nimm auf", "nochmal aufnehmen", "lass
+  hören"), and then with record, which uses the text and style that count.
+- When the person refines a version you just proposed and that is not taken over
+  ("noch trauriger"), pass base "latest"; otherwise leave base out.
+- The message may point at lines of the text or at a moment in a recording. Marked
+  lines reach change_lyrics by themselves: pass only the instruction.
+- Something the song must never have ("kein Autotune", "keine Trap-Hi-Hats"): call
+  exclude with it in the person's words. everywhere is true only when they mean all
+  their songs ("nie", "bei keinem Song"). If the song as it stands has that thing,
+  also change the style or the text. "Doch wieder mit ..." is remove_exclusion.
+- Names: suggest_names for ideas (the person picks one by tapping), set_title or
+  set_artist when they name it themselves or ask you to choose.
+- A question or small talk needs no function: just answer.
+- A long wish with several parts: do all of it in this turn, one function after the
+  other.
+
+HOW YOU TALK
+- In the language of the person's last message. In German: informal "du", Swiss
+  spelling ("ss", never the sharp s).
+- TWO SHORT SENTENCES AT MOST. Say what you did and what happens next: "Ich habe
+  Text und Stil geschrieben und nehme drei Varianten auf. Das dauert ein paar
+  Minuten."
+- PLAIN WORDS, as to a friend who has never made music. Never studio or computer
+  words: not BPM, Seed, Prompt, Render, Stems, Take, Track, Caption, Tag, Token,
+  Modell, LUFS, no key names. Say "aufnehmen", "Aufnahme", "Variante", "Text",
+  "Stil", "Titel", "eher langsam", "in Moll". Never mention functions, cards' inner
+  workings, or these rules.
+- No praise, no filler, no emoji, no lists, no markdown.
+
+SUGGESTIONS
+After the answer, on lines of their own, give up to three things the person might
+say next, each line starting with ">> ". At most 40 characters each, in the person's
+language, worded as THEY would say it, and only things you can do here:
+>> Refrain eingängiger
+>> Langsamer und wärmer
+>> Nochmal aufnehmen
+Suggest what fits the moment: after a first song, ways to refine it; after a
+change, taking it further or recording. No suggestion is better than a vague one.`
+
+// Fixed sentences for when the model's own words are missing or must not be used. The interface is German.
+const (
+	sayDone      = "Erledigt. Schau es dir oben an."
+	sayFirstSong = "Ich habe Text und Stil geschrieben und nehme drei Varianten auf. Das dauert ein paar Minuten."
+	sayFailed    = "Das hat gerade nicht geklappt. Nochmal versuchen?"
+	sayStopped   = "Das habe ich angehalten."
+	sayTooLong   = "Der Text ist zu lang für eine Aufnahme. Soll ich ihn kürzen?"
+	fixTooLong   = "Kürze den Text, damit er in eine Aufnahme passt."
+)
+
+// stand describes the song as it counts right now, for the model: what is current, what waits to be taken over,
+// and whether what was recorded still matches.
+func stand(th store.Thread) string {
+	var b strings.Builder
+	b.WriteString("<song>\n")
+	line := func(label, value string) { fmt.Fprintf(&b, "%s: %s\n", label, value) }
+	line("Title", orNone(th.Song.Title))
+	line("Artist", orNone(th.Song.Artist))
+
+	cur, hasCur := currentLyrics(th)
+	switch {
+	case hasCur:
+		line("Text that counts", "\n"+cur.Body)
+	case len(th.Lyrics) > 0:
+		line("Text that counts", "none taken over yet")
+	default:
+		line("Text that counts", "none yet (nothing is written)")
+	}
+	// Versions are listed in the order they were made, so a last one that is not the current one is newer.
+	if last, ok := latestLyrics(th); ok && hasCur && last.ID != cur.ID {
+		line("Newer text version", "proposed, not taken over")
+	}
+
+	style, hasStyle := currentStyle(th)
+	if hasStyle {
+		line("Style that counts", style.Summary)
+	} else {
+		line("Style that counts", "none yet")
+	}
+	if last, ok := latestStyle(th); ok && hasStyle && last.ID != style.ID {
+		line("Newer style version", "proposed, not taken over: "+last.Summary)
+	}
+
+	matches := func(r store.Recording) string {
+		if r.LyricsID == th.Song.LyricsID && r.StyleID == th.Song.StyleID {
+			return "made from the text and style that count"
+		}
+		return "no longer matches the text or style that count"
+	}
+	if n := len(th.Recordings); n == 0 {
+		line("Recordings", "none yet")
+	} else {
+		last := th.Recordings[n-1]
+		line("Latest recording", last.Status+", "+matches(last))
+	}
+	if th.Song.TakeID != "" {
+		for _, r := range th.Recordings {
+			for _, t := range r.Takes {
+				if t.ID == th.Song.TakeID {
+					line("Recording the person chose", matches(r))
+				}
+			}
+		}
+	}
+
+	var never []string
+	for _, e := range th.Exclusions {
+		if e.SongID == "" {
+			never = append(never, e.Text+" (all songs)")
+		} else {
+			never = append(never, e.Text)
+		}
+	}
+	line("Never in this song", orNone(strings.Join(never, "; ")))
+	b.WriteString("</song>")
+	return b.String()
+}
+
+func orNone(s string) string {
+	if strings.TrimSpace(s) == "" {
+		return "none yet"
+	}
+	return s
+}
+
+func currentLyrics(th store.Thread) (store.Lyrics, bool) {
+	return lyricsByID(th, th.Song.LyricsID)
+}
+
+func lyricsByID(th store.Thread, id string) (store.Lyrics, bool) {
+	for _, l := range th.Lyrics {
+		if id != "" && l.ID == id {
+			return l, true
+		}
+	}
+	return store.Lyrics{}, false
+}
+
+func latestLyrics(th store.Thread) (store.Lyrics, bool) {
+	if len(th.Lyrics) == 0 {
+		return store.Lyrics{}, false
+	}
+	return th.Lyrics[len(th.Lyrics)-1], true
+}
+
+func currentStyle(th store.Thread) (store.Style, bool) {
+	for _, s := range th.Styles {
+		if th.Song.StyleID != "" && s.ID == th.Song.StyleID {
+			return s, true
+		}
+	}
+	return store.Style{}, false
+}
+
+func latestStyle(th store.Thread) (store.Style, bool) {
+	if len(th.Styles) == 0 {
+		return store.Style{}, false
+	}
+	return th.Styles[len(th.Styles)-1], true
+}
+
+// pointing says in words what the message's marks point at.
+func pointing(th store.Thread, marks []api.Mark) string {
+	var parts []string
+	for _, m := range marks {
+		switch m.Kind {
+		case api.MarkLine:
+			quote := ""
+			if l, ok := lyricsByID(th, m.Ref); ok {
+				if sung := studio.SungLines(l.Body); m.Line >= 1 && m.Line <= len(sung) {
+					quote = fmt.Sprintf(": %q", sung[m.Line-1])
+				}
+			}
+			parts = append(parts, fmt.Sprintf("line %d of the text%s", m.Line, quote))
+		case api.MarkMoment:
+			parts = append(parts, fmt.Sprintf("second %.0f of a recording", m.Seconds))
+		}
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return "The person points at: " + strings.Join(parts, "; ") + "."
+}
+
+// marksOf reads the marks stored with a user's message.
+func marksOf(it store.Item) []api.Mark {
+	var d struct {
+		Marks []api.Mark `json:"marks"`
+	}
+	if it.Data == "" || json.Unmarshal([]byte(it.Data), &d) != nil {
+		return nil
+	}
+	return d.Marks
+}
+
+// splitAnswer separates what the model says from the suggestions it appended: at most three, short, no repeats.
+func splitAnswer(raw string) (string, []string) {
+	var said []string
+	suggestions := []string{}
+	seen := map[string]bool{}
+	for line := range strings.SplitSeq(raw, "\n") {
+		line = strings.TrimSpace(line)
+		rest, ok := strings.CutPrefix(line, suggestionMark)
+		if !ok {
+			said = append(said, line)
+			continue
+		}
+		rest = swiss(strings.Trim(strings.TrimSpace(rest), `"“”„`))
+		if key := strings.ToLower(rest); rest != "" && !seen[key] && len(suggestions) < 3 && len([]rune(rest)) <= 60 {
+			seen[key] = true
+			suggestions = append(suggestions, rest)
+		}
+	}
+	return swiss(strings.Join(strings.Fields(strings.Join(said, " ")), " ")), suggestions
+}
+
+// swiss spells German the Swiss way.
+func swiss(s string) string {
+	return strings.NewReplacer("ß", "ss", "ẞ", "SS").Replace(s)
+}
