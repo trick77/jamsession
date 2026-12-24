@@ -173,6 +173,14 @@ func (s *Store) QueuedBefore(ctx context.Context, id string) (int, error) {
 	return n, err
 }
 
+// OpenRecordings counts the recordings queued or running.
+func (s *Store) OpenRecordings(ctx context.Context) (int, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM recordings WHERE status IN (?, ?)`,
+		RecordingQueued, RecordingRunning).Scan(&n)
+	return n, err
+}
+
 // FinishRecording ends a recording as done, failed or cancelled. A recording already ended stays as it is: a
 // cancel must not be overwritten by the job that notices it.
 func (s *Store) FinishRecording(ctx context.Context, id, status, errText string) error {
