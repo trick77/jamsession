@@ -2,13 +2,180 @@ package store
 
 import "time"
 
-// Song is one song. A placeholder until the chat lands: what a song holds (lyrics versions, covers, takes) is not
-// modelled yet.
+// Artist is who a song is by. For now a name; sound, imagery and voice follow.
+//
+// Table: artists
+type Artist struct {
+	ID        string    `json:"id"`
+	Name      string    `json:"name"`
+	CreatedAt time.Time `json:"createdAt"`
+}
+
+// Song is one song and its conversation. LyricsID, StyleID and TakeID name the versions that count ("Stand");
+// empty means none yet.
 //
 // Table: songs
 type Song struct {
-	ID    string `json:"id"`
-	Title string `json:"title"`
-	// CreatedAt is stored as Unix milliseconds.
+	ID        string    `json:"id"`
+	ArtistID  string    `json:"artistId"`
+	Artist    string    `json:"artist"`
+	Title     string    `json:"title"`
+	LyricsID  string    `json:"lyricsId"`
+	StyleID   string    `json:"styleId"`
+	TakeID    string    `json:"takeId"`
 	CreatedAt time.Time `json:"createdAt"`
+	UpdatedAt time.Time `json:"updatedAt"`
+}
+
+// Lyrics is one version of a song's words, with section tags as the music model reads them.
+//
+// Table: lyrics
+type Lyrics struct {
+	ID     string `json:"id"`
+	SongID string `json:"songId"`
+	Body   string `json:"body"`
+	// Language is the sung language as a code ("de"); empty lets the model detect it.
+	Language  string    `json:"language"`
+	CreatedAt time.Time `json:"createdAt"`
+}
+
+// Style is one version of how a song sounds. Summary is for the reader, Caption for the music model. BPM, Beats
+// (per bar) and Seconds are 0, and Keyscale empty, where the model decides.
+//
+// Table: styles
+type Style struct {
+	ID        string    `json:"id"`
+	SongID    string    `json:"songId"`
+	Summary   string    `json:"summary"`
+	Caption   string    `json:"caption"`
+	BPM       int       `json:"bpm"`
+	Keyscale  string    `json:"keyscale"`
+	Beats     int       `json:"beats"`
+	Seconds   int       `json:"seconds"`
+	CreatedAt time.Time `json:"createdAt"`
+}
+
+// Recording statuses.
+const (
+	RecordingQueued    = "queued"
+	RecordingRunning   = "running"
+	RecordingDone      = "done"
+	RecordingFailed    = "failed"
+	RecordingCancelled = "cancelled"
+)
+
+// Recording is one request to record a song from a lyrics and a style version; it yields one take per variant.
+//
+// Table: recordings
+type Recording struct {
+	ID       string `json:"id"`
+	SongID   string `json:"songId"`
+	LyricsID string `json:"lyricsId"`
+	StyleID  string `json:"styleId"`
+	Status   string `json:"status"`
+	// Error is for the log, never for the reader.
+	Error      string    `json:"-"`
+	CreatedAt  time.Time `json:"createdAt"`
+	FinishedAt time.Time `json:"finishedAt"`
+	Takes      []Take    `json:"takes"`
+}
+
+// Take statuses.
+const (
+	TakeQueued  = "queued"
+	TakeRunning = "running"
+	TakeDone    = "done"
+	TakeFailed  = "failed"
+)
+
+// Take is one variant of a recording.
+//
+// Table: takes
+type Take struct {
+	ID          string `json:"id"`
+	RecordingID string `json:"recordingId"`
+	SongID      string `json:"songId"`
+	Seed        int64  `json:"seed"`
+	// WorkerRef is the worker's id for the take.
+	WorkerRef string `json:"-"`
+	Status    string `json:"status"`
+	// Stage and Fraction say how far a running take is.
+	Stage    string  `json:"stage"`
+	Fraction float64 `json:"fraction"`
+	// Plan is the music model's plan as JSON (tempo, key, metre, length, language).
+	Plan    string  `json:"plan"`
+	Seconds float64 `json:"seconds"`
+	// Rating is 1 kept, -1 dropped, 0 unrated.
+	Rating int `json:"rating"`
+	// Reason says in plain words why this take is shown first.
+	Reason string `json:"reason"`
+	// Audio is the file's name below the data directory; empty until it is fetched.
+	Audio     string    `json:"-"`
+	HasAudio  bool      `json:"hasAudio"`
+	Error     string    `json:"-"`
+	CreatedAt time.Time `json:"createdAt"`
+}
+
+// Item kinds.
+const (
+	ItemUser      = "user"
+	ItemAssistant = "assistant"
+	ItemNames     = "names"
+	ItemLyrics    = "lyrics"
+	ItemStyle     = "style"
+	ItemRecording = "recording"
+	ItemNote      = "note"
+)
+
+// Item is one entry of a song's thread: something said, or a card. Ref names the row a card shows (lyrics, style,
+// recording); Data is JSON a kind defines (the names offered, the markers a message carries, a note's fix).
+//
+// Table: items
+type Item struct {
+	ID        string    `json:"id"`
+	SongID    string    `json:"songId"`
+	Seq       int       `json:"seq"`
+	Kind      string    `json:"kind"`
+	Text      string    `json:"text"`
+	Ref       string    `json:"ref"`
+	Data      string    `json:"data"`
+	CreatedAt time.Time `json:"createdAt"`
+}
+
+// Exclusion is something a song must never have ("kein Autotune"). SongID empty holds for every song.
+//
+// Table: exclusions
+type Exclusion struct {
+	ID        string    `json:"id"`
+	SongID    string    `json:"songId"`
+	Text      string    `json:"text"`
+	CreatedAt time.Time `json:"createdAt"`
+}
+
+// Run records one language-model call: which model wrote what under which prompt version, for later comparison.
+//
+// Table: runs
+type Run struct {
+	ID           string    `json:"id"`
+	SongID       string    `json:"songId"`
+	Role         string    `json:"role"`
+	Model        string    `json:"model"`
+	Prompt       string    `json:"prompt"`
+	InputTokens  int       `json:"inputTokens"`
+	OutputTokens int       `json:"outputTokens"`
+	CostNanoUSD  int64     `json:"costNanoUsd"`
+	Millis       int64     `json:"ms"`
+	CreatedAt    time.Time `json:"createdAt"`
+}
+
+// Thread is a song with everything its page shows.
+//
+// Table: -
+type Thread struct {
+	Song       Song        `json:"song"`
+	Items      []Item      `json:"items"`
+	Lyrics     []Lyrics    `json:"lyrics"`
+	Styles     []Style     `json:"styles"`
+	Recordings []Recording `json:"recordings"`
+	Exclusions []Exclusion `json:"exclusions"`
 }

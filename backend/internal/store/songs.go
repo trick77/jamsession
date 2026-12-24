@@ -1,0 +1,258 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"strings"
+)
+
+const songColumns = `s.id, COALESCE(s.artist_id, ''), COALESCE(a.name, ''), s.title, s.lyrics_id, s.style_id, s.take_id,
+	s.created_at, s.updated_at`
+
+const songFrom = ` FROM songs s LEFT JOIN artists a ON a.id = s.artist_id`
+
+func scanSong(rows *sql.Rows) (Song, error) {
+	var song Song
+	var created, updated int64
+	err := rows.Scan(&song.ID, &song.ArtistID, &song.Artist, &song.Title, &song.LyricsID, &song.StyleID, &song.TakeID,
+		&created, &updated)
+	song.CreatedAt, song.UpdatedAt = fromMillis(created), fromMillis(updated)
+	return song, err
+}
+
+// artistID finds the artist of that name, creating it; "" for an empty name.
+func (s *Store) artistID(ctx context.Context, q querier, name string) (string, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return "", nil
+	}
+	var id string
+	err := q.QueryRowContext(ctx, `SELECT id FROM artists WHERE name = ? COLLATE NOCASE ORDER BY created_at LIMIT 1`, name).Scan(&id)
+	if err == nil {
+		return id, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return "", err
+	}
+	id = newID()
+	_, err = q.ExecContext(ctx, `INSERT INTO artists (id, name, created_at) VALUES (?, ?, ?)`, id, name, s.stamp().UnixMilli())
+	return id, err
+}
+
+// nullable is NULL for an empty id.
+func nullable(id string) any {
+	if id == "" {
+		return nil
+	}
+	return id
+}
+
+// CreateSong starts a song by the named artist ("" for none yet).
+func (s *Store) CreateSong(ctx context.Context, artist string) (Song, error) {
+	id := newID()
+	err := s.tx(ctx, func(tx *sql.Tx) error {
+		artistID, err := s.artistID(ctx, tx, artist)
+		if err != nil {
+			return err
+		}
+		now := s.stamp().UnixMilli()
+		_, err = tx.ExecContext(ctx, `INSERT INTO songs (id, artist_id, created_at, updated_at) VALUES (?, ?, ?, ?)`,
+			id, nullable(artistID), now, now)
+		return err
+	})
+	if err != nil {
+		return Song{}, err
+	}
+	return s.Song(ctx, id)
+}
+
+// Song is the song of that id.
+func (s *Store) Song(ctx context.Context, id string) (Song, error) {
+	return one(ctx, s.db, scanSong, `SELECT `+songColumns+songFrom+` WHERE s.id = ?`, id)
+}
+
+// Songs lists every song, the last changed first.
+func (s *Store) Songs(ctx context.Context) ([]Song, error) {
+	return collect(ctx, s.db, scanSong, `SELECT `+songColumns+songFrom+` ORDER BY s.updated_at DESC, s.id`)
+}
+
+// DeleteSong removes a song with its thread, versions and takes. The caller removes the audio files.
+func (s *Store) DeleteSong(ctx context.Context, id string) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM songs WHERE id = ?`, id)
+	if err != nil {
+		return err
+	}
+	return affected(res)
+}
+
+// SetTitle names the song.
+func (s *Store) SetTitle(ctx context.Context, songID, title string) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE songs SET title = ?, updated_at = ? WHERE id = ?`,
+		strings.TrimSpace(title), s.stamp().UnixMilli(), songID)
+	if err != nil {
+		return err
+	}
+	return affected(res)
+}
+
+// SetArtist puts the song under the named artist, creating it; "" takes the artist away.
+func (s *Store) SetArtist(ctx context.Context, songID, artist string) error {
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		artistID, err := s.artistID(ctx, tx, artist)
+		if err != nil {
+			return err
+		}
+		res, err := tx.ExecContext(ctx, `UPDATE songs SET artist_id = ?, updated_at = ? WHERE id = ?`,
+			nullable(artistID), s.stamp().UnixMilli(), songID)
+		if err != nil {
+			return err
+		}
+		return affected(res)
+	})
+}
+
+// Artists lists every artist by name.
+func (s *Store) Artists(ctx context.Context) ([]Artist, error) {
+	return collect(ctx, s.db, func(rows *sql.Rows) (Artist, error) {
+		var a Artist
+		var created int64
+		err := rows.Scan(&a.ID, &a.Name, &created)
+		a.CreatedAt = fromMillis(created)
+		return a, err
+	}, `SELECT id, name, created_at FROM artists ORDER BY name COLLATE NOCASE, id`)
+}
+
+func scanLyrics(rows *sql.Rows) (Lyrics, error) {
+	var l Lyrics
+	var created int64
+	err := rows.Scan(&l.ID, &l.SongID, &l.Body, &l.Language, &created)
+	l.CreatedAt = fromMillis(created)
+	return l, err
+}
+
+// AddLyrics stores a new version of the song's words. It does not become the current one: UseLyrics does that.
+func (s *Store) AddLyrics(ctx context.Context, songID, body, language string) (Lyrics, error) {
+	l := Lyrics{ID: newID(), SongID: songID, Body: body, Language: language, CreatedAt: s.stamp()}
+	err := s.tx(ctx, func(tx *sql.Tx) error {
+		if err := s.touch(ctx, tx, songID); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `INSERT INTO lyrics (id, song_id, body, language, created_at) VALUES (?, ?, ?, ?, ?)`,
+			l.ID, l.SongID, l.Body, l.Language, l.CreatedAt.UnixMilli())
+		return err
+	})
+	if err != nil {
+		return Lyrics{}, err
+	}
+	return l, nil
+}
+
+// Lyrics is the lyrics version of that id.
+func (s *Store) Lyrics(ctx context.Context, id string) (Lyrics, error) {
+	return one(ctx, s.db, scanLyrics, `SELECT id, song_id, body, language, created_at FROM lyrics WHERE id = ?`, id)
+}
+
+func scanStyle(rows *sql.Rows) (Style, error) {
+	var st Style
+	var created int64
+	err := rows.Scan(&st.ID, &st.SongID, &st.Summary, &st.Caption, &st.BPM, &st.Keyscale, &st.Beats, &st.Seconds, &created)
+	st.CreatedAt = fromMillis(created)
+	return st, err
+}
+
+const styleColumns = `id, song_id, summary, caption, bpm, keyscale, beats, seconds, created_at`
+
+// AddStyle stores a new version of how the song sounds; ID and CreatedAt are set here. It does not become the
+// current one: UseStyle does that.
+func (s *Store) AddStyle(ctx context.Context, st Style) (Style, error) {
+	st.ID, st.CreatedAt = newID(), s.stamp()
+	err := s.tx(ctx, func(tx *sql.Tx) error {
+		if err := s.touch(ctx, tx, st.SongID); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `INSERT INTO styles (`+styleColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			st.ID, st.SongID, st.Summary, st.Caption, st.BPM, st.Keyscale, st.Beats, st.Seconds, st.CreatedAt.UnixMilli())
+		return err
+	})
+	if err != nil {
+		return Style{}, err
+	}
+	return st, nil
+}
+
+// Style is the style version of that id.
+func (s *Store) Style(ctx context.Context, id string) (Style, error) {
+	return one(ctx, s.db, scanStyle, `SELECT `+styleColumns+` FROM styles WHERE id = ?`, id)
+}
+
+// use makes the row id of table the song's current one in column; ErrNotFound when it is not the song's.
+func (s *Store) use(ctx context.Context, songID, column, table, id string) error {
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE songs SET `+column+` = ?, updated_at = ? WHERE id = ? AND EXISTS (SELECT 1 FROM `+table+` WHERE id = ? AND song_id = ?)`,
+		id, s.stamp().UnixMilli(), songID, id, songID)
+	if err != nil {
+		return err
+	}
+	return affected(res)
+}
+
+// UseLyrics makes a lyrics version the song's current one.
+func (s *Store) UseLyrics(ctx context.Context, songID, lyricsID string) error {
+	return s.use(ctx, songID, "lyrics_id", "lyrics", lyricsID)
+}
+
+// UseStyle makes a style version the song's current one.
+func (s *Store) UseStyle(ctx context.Context, songID, styleID string) error {
+	return s.use(ctx, songID, "style_id", "styles", styleID)
+}
+
+// UseTake makes a take the song's current one.
+func (s *Store) UseTake(ctx context.Context, songID, takeID string) error {
+	return s.use(ctx, songID, "take_id", "takes", takeID)
+}
+
+func scanExclusion(rows *sql.Rows) (Exclusion, error) {
+	var e Exclusion
+	var created int64
+	err := rows.Scan(&e.ID, &e.SongID, &e.Text, &created)
+	e.CreatedAt = fromMillis(created)
+	return e, err
+}
+
+// AddExclusion records something the song must never have; songID "" holds for every song.
+func (s *Store) AddExclusion(ctx context.Context, songID, text string) (Exclusion, error) {
+	e := Exclusion{ID: newID(), SongID: songID, Text: strings.TrimSpace(text), CreatedAt: s.stamp()}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO exclusions (id, song_id, text, created_at) VALUES (?, ?, ?, ?)`,
+		e.ID, nullable(e.SongID), e.Text, e.CreatedAt.UnixMilli())
+	if err != nil {
+		return Exclusion{}, err
+	}
+	return e, nil
+}
+
+// RemoveExclusion drops an exclusion.
+func (s *Store) RemoveExclusion(ctx context.Context, id string) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM exclusions WHERE id = ?`, id)
+	if err != nil {
+		return err
+	}
+	return affected(res)
+}
+
+// Exclusions lists what holds for the song: its own and those of every song, oldest first.
+func (s *Store) Exclusions(ctx context.Context, songID string) ([]Exclusion, error) {
+	return collect(ctx, s.db, scanExclusion,
+		`SELECT id, COALESCE(song_id, ''), text, created_at FROM exclusions WHERE song_id IS NULL OR song_id = ?
+		 ORDER BY created_at, id`, songID)
+}
+
+// AddRun records a language-model call; ID and CreatedAt are set here.
+func (s *Store) AddRun(ctx context.Context, r Run) error {
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO runs (id, song_id, role, model, prompt, input_tokens, output_tokens, cost_nano_usd, ms, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		newID(), nullable(r.SongID), r.Role, r.Model, r.Prompt, r.InputTokens, r.OutputTokens, r.CostNanoUSD, r.Millis,
+		s.stamp().UnixMilli())
+	return err
+}

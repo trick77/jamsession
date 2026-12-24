@@ -2,27 +2,341 @@
 
 # Database schema
 
-1 table; the diagram is at the end. Go types are the `model.go` structs whose rows they hold.
+9 tables; the diagram is at the end. Go types are the `model.go` structs whose rows they hold.
+
+## artists
+
+Go types:
+
+- `store.Artist` (internal/store): Artist is who a song is by. For now a name; sound, imagery and voice follow.
+
+| Column | Type | Null | Default | PK |
+| --- | --- | --- | --- | --- |
+| `id` | TEXT | no |  | 1 |
+| `name` | TEXT | no |  |  |
+| `created_at` | INTEGER | no |  |  |
+
+## exclusions
+
+Go types:
+
+- `store.Exclusion` (internal/store): Exclusion is something a song must never have ("kein Autotune"). SongID empty holds for every song.
+
+| Column | Type | Null | Default | PK |
+| --- | --- | --- | --- | --- |
+| `id` | TEXT | no |  | 1 |
+| `song_id` | TEXT | yes |  |  |
+| `text` | TEXT | no |  |  |
+| `created_at` | INTEGER | no |  |  |
+
+Foreign keys:
+
+- `song_id` → `songs` (`id`), on delete CASCADE
+
+## items
+
+Go types:
+
+- `store.Item` (internal/store): Item is one entry of a song's thread: something said, or a card. Ref names the row a card shows (lyrics, style, recording); Data is JSON a kind defines (the names offered, the markers a message carries, a note's fix).
+
+| Column | Type | Null | Default | PK |
+| --- | --- | --- | --- | --- |
+| `id` | TEXT | no |  | 1 |
+| `song_id` | TEXT | no |  |  |
+| `seq` | INTEGER | no |  |  |
+| `kind` | TEXT | no |  |  |
+| `text` | TEXT | no | `''` |  |
+| `ref` | TEXT | no | `''` |  |
+| `data` | TEXT | no | `''` |  |
+| `created_at` | INTEGER | no |  |  |
+
+Foreign keys:
+
+- `song_id` → `songs` (`id`), on delete CASCADE
+
+Indexes:
+
+- `sqlite_autoindex_items_2` (`song_id`, `seq`) unique
+
+Checks:
+
+- `CHECK (kind IN ('user', 'assistant', 'names', 'lyrics', 'style', 'recording', 'note'))`
+
+## lyrics
+
+Go types:
+
+- `store.Lyrics` (internal/store): Lyrics is one version of a song's words, with section tags as the music model reads them.
+
+| Column | Type | Null | Default | PK |
+| --- | --- | --- | --- | --- |
+| `id` | TEXT | no |  | 1 |
+| `song_id` | TEXT | no |  |  |
+| `body` | TEXT | no |  |  |
+| `language` | TEXT | no | `''` |  |
+| `created_at` | INTEGER | no |  |  |
+
+Foreign keys:
+
+- `song_id` → `songs` (`id`), on delete CASCADE
+
+Indexes:
+
+- `lyrics_song` (`song_id`)
+
+## recordings
+
+Go types:
+
+- `store.Recording` (internal/store): Recording is one request to record a song from a lyrics and a style version; it yields one take per variant.
+
+| Column | Type | Null | Default | PK |
+| --- | --- | --- | --- | --- |
+| `id` | TEXT | no |  | 1 |
+| `song_id` | TEXT | no |  |  |
+| `lyrics_id` | TEXT | no |  |  |
+| `style_id` | TEXT | no |  |  |
+| `status` | TEXT | no | `'queued'` |  |
+| `error` | TEXT | no | `''` |  |
+| `created_at` | INTEGER | no |  |  |
+| `finished_at` | INTEGER | no | `0` |  |
+
+Foreign keys:
+
+- `song_id` → `songs` (`id`), on delete CASCADE
+
+Indexes:
+
+- `recordings_song` (`song_id`)
+- `recordings_status` (`status`, `created_at`)
+
+Checks:
+
+- `CHECK (status IN ('queued', 'running', 'done', 'failed', 'cancelled'))`
+
+## runs
+
+Go types:
+
+- `store.Run` (internal/store): Run records one language-model call: which model wrote what under which prompt version, for later comparison.
+
+| Column | Type | Null | Default | PK |
+| --- | --- | --- | --- | --- |
+| `id` | TEXT | no |  | 1 |
+| `song_id` | TEXT | yes |  |  |
+| `role` | TEXT | no |  |  |
+| `model` | TEXT | no |  |  |
+| `prompt` | TEXT | no | `''` |  |
+| `input_tokens` | INTEGER | no | `0` |  |
+| `output_tokens` | INTEGER | no | `0` |  |
+| `cost_nano_usd` | INTEGER | no | `0` |  |
+| `ms` | INTEGER | no | `0` |  |
+| `created_at` | INTEGER | no |  |  |
+
+Foreign keys:
+
+- `song_id` → `songs` (`id`), on delete SET NULL
 
 ## songs
 
 Go types:
 
-- `store.Song` (internal/store): Song is one song. A placeholder until the chat lands: what a song holds (lyrics versions, covers, takes) is not modelled yet.
+- `store.Song` (internal/store): Song is one song and its conversation. LyricsID, StyleID and TakeID name the versions that count ("Stand"); empty means none yet.
 
 | Column | Type | Null | Default | PK |
 | --- | --- | --- | --- | --- |
 | `id` | TEXT | no |  | 1 |
-| `title` | TEXT | no |  |  |
+| `artist_id` | TEXT | yes |  |  |
+| `title` | TEXT | no | `''` |  |
+| `lyrics_id` | TEXT | no | `''` |  |
+| `style_id` | TEXT | no | `''` |  |
+| `take_id` | TEXT | no | `''` |  |
 | `created_at` | INTEGER | no |  |  |
+| `updated_at` | INTEGER | no |  |  |
+
+Foreign keys:
+
+- `artist_id` → `artists` (`id`), on delete SET NULL
+
+## styles
+
+Go types:
+
+- `store.Style` (internal/store): Style is one version of how a song sounds. Summary is for the reader, Caption for the music model. BPM, Beats (per bar) and Seconds are 0, and Keyscale empty, where the model decides.
+
+| Column | Type | Null | Default | PK |
+| --- | --- | --- | --- | --- |
+| `id` | TEXT | no |  | 1 |
+| `song_id` | TEXT | no |  |  |
+| `summary` | TEXT | no |  |  |
+| `caption` | TEXT | no |  |  |
+| `bpm` | INTEGER | no | `0` |  |
+| `keyscale` | TEXT | no | `''` |  |
+| `beats` | INTEGER | no | `0` |  |
+| `seconds` | INTEGER | no | `0` |  |
+| `created_at` | INTEGER | no |  |  |
+
+Foreign keys:
+
+- `song_id` → `songs` (`id`), on delete CASCADE
+
+Indexes:
+
+- `styles_song` (`song_id`)
+
+## takes
+
+Go types:
+
+- `store.Take` (internal/store): Take is one variant of a recording.
+
+| Column | Type | Null | Default | PK |
+| --- | --- | --- | --- | --- |
+| `id` | TEXT | no |  | 1 |
+| `recording_id` | TEXT | no |  |  |
+| `song_id` | TEXT | no |  |  |
+| `seed` | INTEGER | no | `0` |  |
+| `worker_ref` | TEXT | no | `''` |  |
+| `status` | TEXT | no | `'queued'` |  |
+| `stage` | TEXT | no | `''` |  |
+| `fraction` | REAL | no | `0` |  |
+| `plan` | TEXT | no | `''` |  |
+| `seconds` | REAL | no | `0` |  |
+| `rating` | INTEGER | no | `0` |  |
+| `reason` | TEXT | no | `''` |  |
+| `audio` | TEXT | no | `''` |  |
+| `error` | TEXT | no | `''` |  |
+| `created_at` | INTEGER | no |  |  |
+
+Foreign keys:
+
+- `song_id` → `songs` (`id`), on delete CASCADE
+- `recording_id` → `recordings` (`id`), on delete CASCADE
+
+Indexes:
+
+- `takes_recording` (`recording_id`)
+- `takes_song` (`song_id`)
+
+Checks:
+
+- `CHECK (status IN ('queued', 'running', 'done', 'failed'))`
+- `CHECK (rating IN (-1, 0, 1))`
+
+## Types not stored as rows
+
+### store.Thread
+
+In `internal/store`. Thread is a song with everything its page shows.
+
+| Field | Type | Doc |
+| --- | --- | --- |
+| `Song` | `Song` |  |
+| `Items` | `[]Item` |  |
+| `Lyrics` | `[]Lyrics` |  |
+| `Styles` | `[]Style` |  |
+| `Recordings` | `[]Recording` |  |
+| `Exclusions` | `[]Exclusion` |  |
 
 ## Diagram
 
 ```mermaid
 erDiagram
-    songs {
+    artists {
         TEXT id PK
-        TEXT title
+        TEXT name
         INTEGER created_at
     }
+    exclusions {
+        TEXT id PK
+        TEXT song_id FK
+        TEXT text
+        INTEGER created_at
+    }
+    items {
+        TEXT id PK
+        TEXT song_id FK
+        INTEGER seq
+        TEXT kind
+        TEXT text
+        TEXT ref
+        TEXT data
+        INTEGER created_at
+    }
+    lyrics {
+        TEXT id PK
+        TEXT song_id FK
+        TEXT body
+        TEXT language
+        INTEGER created_at
+    }
+    recordings {
+        TEXT id PK
+        TEXT song_id FK
+        TEXT lyrics_id
+        TEXT style_id
+        TEXT status
+        TEXT error
+        INTEGER created_at
+        INTEGER finished_at
+    }
+    runs {
+        TEXT id PK
+        TEXT song_id FK
+        TEXT role
+        TEXT model
+        TEXT prompt
+        INTEGER input_tokens
+        INTEGER output_tokens
+        INTEGER cost_nano_usd
+        INTEGER ms
+        INTEGER created_at
+    }
+    songs {
+        TEXT id PK
+        TEXT artist_id FK
+        TEXT title
+        TEXT lyrics_id
+        TEXT style_id
+        TEXT take_id
+        INTEGER created_at
+        INTEGER updated_at
+    }
+    styles {
+        TEXT id PK
+        TEXT song_id FK
+        TEXT summary
+        TEXT caption
+        INTEGER bpm
+        TEXT keyscale
+        INTEGER beats
+        INTEGER seconds
+        INTEGER created_at
+    }
+    takes {
+        TEXT id PK
+        TEXT recording_id FK
+        TEXT song_id FK
+        INTEGER seed
+        TEXT worker_ref
+        TEXT status
+        TEXT stage
+        REAL fraction
+        TEXT plan
+        REAL seconds
+        INTEGER rating
+        TEXT reason
+        TEXT audio
+        TEXT error
+        INTEGER created_at
+    }
+    exclusions }o--o| songs : "song_id"
+    items }o--|| songs : "song_id"
+    lyrics }o--|| songs : "song_id"
+    recordings }o--|| songs : "song_id"
+    runs }o--o| songs : "song_id"
+    songs }o--o| artists : "artist_id"
+    styles }o--|| songs : "song_id"
+    takes }o--|| songs : "song_id"
+    takes }o--|| recordings : "recording_id"
 ```
