@@ -1,0 +1,27 @@
+.DS_Store
+.claude/
+*.log
+# compose.yaml's bind mounts when run from a checkout.
+/data/
+/caddy/
+# Any .env variant stays out; only the example is committed.
+.env
+.env.*
+!.env.example
+# The music model's checkout and CLI binary, and what it renders: local tools, not part of the app.
+/ACE-Music-V1-Flash/
+/bin/
+/library/
+/songs/
+# UI tools run from the root by mistake leave a cache here.
+/node_modules/
+
+# ship:begin (owned by ship init; the repo's own lines go above the begin marker)
+# What the gate and the UI build write into the tree.
+coverage/ui/
+ui/node_modules/
+ui/*.tsbuildinfo
+# The UI build the Go binary embeds; .gitkeep stays tracked so go:embed's dir exists in a fresh clone.
+backend/web/dist/*
+!backend/web/dist/.gitkeep
+# ship:end

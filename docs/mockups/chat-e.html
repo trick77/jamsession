@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>jamsession mock E: one thread, coloured by the cover</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+/* Direction E: nothing but the conversation. Lyrics, covers and takes appear in full inside the thread, the page
+   takes its colour from the chosen cover (--h, set by chat.js), the playing take sits in a bar at the bottom.
+   System faces only (SF Pro Rounded where there is one). */
+:root {
+  color-scheme: dark; --h: 196;
+  --bg: hsl(var(--h) 34% 9%); --glow: hsl(var(--h) 52% 22%); --card: hsl(var(--h) 26% 14% / .82); --line: hsl(var(--h) 22% 26%);
+  --ink: hsl(var(--h) 30% 96%); --dim: hsl(var(--h) 18% 72%); --faint: hsl(var(--h) 14% 52%);
+  --hot: hsl(calc(var(--h) + 150) 82% 64%);
+  --round: ui-rounded, 'SF Pro Rounded', 'Avenir Next', system-ui, sans-serif;
+  --text: 'Iowan Old Style', Charter, Georgia, serif;
+}
+* { box-sizing: border-box; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+html { background: var(--bg); transition: background .6s; }
+body { margin: 0; min-height: 100vh; color: var(--ink); font: 16px/1.5 var(--round);
+  background: radial-gradient(120% 70% at 50% -10%, var(--glow), transparent 70%) fixed; }
+button, textarea { font: inherit; color: inherit; }
+button { background: none; border: 0; padding: 0; cursor: pointer; }
+button:disabled { cursor: default; opacity: .4; }
+:focus-visible { outline: 2px solid var(--hot); outline-offset: 2px; }
+svg { display: block; width: 100%; }
+
+.top { position: sticky; top: 0; z-index: 3; display: flex; align-items: center; gap: 14px; padding: 12px 20px; backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px); }
+.mark { font-weight: 700; }
+.top h1 { font: 600 16px/1 var(--round); margin: 0 auto; }
+.ghost { font-size: 14px; color: var(--dim); border: 1px solid var(--line); border-radius: 999px; padding: 5px 14px; }
+.ghost:hover { color: var(--ink); }
+
+#thread { max-width: 680px; margin: 0 auto; padding: 22px 20px 210px; display: grid; gap: 22px; }
+.msg { display: grid; gap: 10px; }
+.msg.me { justify-items: end; }
+.msg.me .bubble { background: var(--hot); color: hsl(var(--h) 40% 8%); font-weight: 500; border-radius: 20px 20px 6px 20px; padding: 9px 16px; max-width: 82%; }
+.msg.ai .bubble { color: var(--dim); }
+.typing { display: flex; gap: 5px; padding: 6px 0; } .typing i { width: 7px; height: 7px; border-radius: 50%; background: var(--dim); animation: blink 1s infinite; }
+.typing i:nth-child(2) { animation-delay: .15s; } .typing i:nth-child(3) { animation-delay: .3s; }
+@keyframes blink { 50% { opacity: .25; } }
+@media (prefers-reduced-motion: reduce) { .typing i { animation: none; } html { transition: none; } }
+
+.card { background: var(--card); border-radius: 22px; backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); }
+.card-head { display: flex; align-items: baseline; gap: 10px; }
+.card-head b { font-weight: 700; } .card-head span { font-size: 14px; color: var(--faint); }
+
+.card.lyr { padding: 20px 24px 12px; }
+.card.lyr .card-body { columns: 2 230px; column-gap: 30px; margin-top: 14px; }
+.sec { break-inside: avoid; margin-bottom: 14px; }
+.tag { font-size: 13px; color: var(--faint); }
+.lines { font: 17px/1.6 var(--text); }
+.sec.changed .tag { color: var(--hot); }
+.sec.changed .lines { color: var(--hot); }
+
+.card.cov { padding: 20px 24px 24px; }
+.cov-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-top: 14px; }
+.cv { border-radius: 14px; overflow: hidden; opacity: .45; transition: opacity .2s, transform .2s; }
+.cv:hover { opacity: .8; } .cv.on { opacity: 1; transform: scale(1.03); box-shadow: 0 0 0 3px var(--hot); }
+
+.card.take { display: grid; grid-template-columns: 132px 1fr 56px; gap: 20px; align-items: center; padding: 16px 22px 16px 16px; }
+.take-cover { border-radius: 14px; overflow: hidden; }
+.wave { display: flex; align-items: center; gap: 3px; height: 62px; margin-top: 10px; }
+.wave i { flex: 1; background: var(--line); border-radius: 2px; } .wave i.p { background: var(--hot); }
+.playbtn { width: 56px; height: 56px; border-radius: 50%; background: var(--ink); display: grid; place-items: center; }
+.playbtn::before { content: ''; border-left: 16px solid var(--bg); border-top: 10px solid transparent; border-bottom: 10px solid transparent; margin-left: 4px; }
+.playbtn[aria-pressed=true]::before { border: 0; width: 6px; height: 18px; margin: 0; box-shadow: 6px 0 0 var(--bg), -6px 0 0 var(--bg); }
+
+.dock { position: fixed; left: 0; right: 0; bottom: 0; z-index: 3; padding: 0 20px 16px; background: linear-gradient(transparent, var(--bg) 45%); }
+.dock-in { max-width: 680px; margin: 0 auto; display: grid; gap: 10px; }
+.says { display: flex; gap: 8px; overflow-x: auto; scrollbar-width: none; }
+.says button { white-space: nowrap; font-size: 14px; color: var(--dim); background: var(--card); border-radius: 999px; padding: 5px 14px; }
+.says button:hover { color: var(--ink); }
+.box { display: flex; gap: 8px; align-items: end; background: var(--card); border: 1px solid var(--line); border-radius: 24px; padding: 8px 8px 8px 20px; backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); }
+#msg { flex: 1; background: none; border: 0; resize: none; padding: 7px 0; }
+#msg:focus { outline: none; }
+#send { width: 40px; height: 40px; border-radius: 50%; background: var(--hot); color: hsl(var(--h) 40% 8%); font-size: 19px; font-weight: 700; line-height: 1; }
+.now { display: none; align-items: center; gap: 12px; font-size: 14px; color: var(--dim); padding: 0 6px; }
+body.playing .now { display: flex; }
+#now-cover { width: 30px; border-radius: 6px; overflow: hidden; }
+.now-bar { flex: 1; height: 3px; background: var(--line); border-radius: 2px; } .now-bar i { display: block; width: 34%; height: 100%; background: var(--hot); border-radius: 2px; }
+
+@media (max-width: 640px) {
+  .card.take { grid-template-columns: 72px 1fr 44px; gap: 12px; padding: 12px; } .wave { height: 36px; gap: 2px; }
+  .playbtn { width: 44px; height: 44px; } .card.lyr, .card.cov { padding: 16px 16px 12px; } .cov-grid { gap: 8px; }
+  .top h1 { display: none; } .mark { margin-right: auto; } #thread { padding-inline: 14px; } .dock { padding-inline: 14px; }
+}
+</style>
+
+<header class="top">
+  <span class="mark">jamsession</span>
+  <h1>Nachtzug nach Chur</h1>
+  <button class="ghost">Songs</button>
+  <button class="ghost">New song</button>
+</header>
+
+<main id="thread"></main>
+
+<div class="dock"><div class="dock-in">
+  <div class="now"><span id="now-cover"></span><span id="now"></span><span class="now-bar"><i></i></span></div>
+  <div class="says">
+    <button data-say="Die Bridge gefällt mir nicht">Bridge neu</button>
+    <button data-say="Cover dunkler">Cover dunkler</button>
+    <button data-say="Nochmal rendern, anderer Seed">Nochmal rendern</button>
+    <button data-say="Instrumental-Version rendern">Instrumental</button>
+  </div>
+  <div class="box">
+    <textarea id="msg" rows="1" placeholder="Say what to change" aria-label="Message"></textarea>
+    <button id="send" aria-label="Send">↑</button>
+  </div>
+</div></div>
+<script src="chat.js"></script>
+</html>

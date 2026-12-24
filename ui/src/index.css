@@ -1,0 +1,54 @@
+@import "tailwindcss";
+
+/* The look of docs/mockups/chat-e.html: dark, coloured by a cover. --hue is
+   the hue of the chosen cover; until a song has one it stays on the default
+   below. Every colour derives from it, so setting --hue on :root recolours
+   the page. Not the family's Warm Editorial tokens (owner's pick). */
+:root {
+  --hue: 196;
+}
+
+@theme {
+  --color-bg: hsl(var(--hue) 34% 9%);
+  --color-glow: hsl(var(--hue) 52% 22%);
+  --color-card: hsl(var(--hue) 26% 14% / 0.82);
+  --color-line: hsl(var(--hue) 22% 26%);
+  --color-ink: hsl(var(--hue) 30% 96%);
+  --color-dim: hsl(var(--hue) 18% 72%);
+  --color-faint: hsl(var(--hue) 14% 52%);
+  /* The cover's complement: what the user said, what plays, what is chosen. */
+  --color-hot: hsl(calc(var(--hue) + 150) 82% 64%);
+  --color-on-hot: hsl(var(--hue) 40% 8%);
+
+  --font-sans:
+    ui-rounded, "SF Pro Rounded", "Avenir Next", system-ui, sans-serif;
+  /* Lyrics. */
+  --font-serif: "Iowan Old Style", Charter, Georgia, serif;
+
+  --radius-card: 22px;
+}
+
+html {
+  color-scheme: dark;
+  background: var(--color-bg);
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  font-size: 16px;
+  line-height: 1.5;
+  background: radial-gradient(
+      120% 70% at 50% -10%,
+      var(--color-glow),
+      transparent 70%
+    )
+    fixed;
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-hot);
+  outline-offset: 2px;
+}

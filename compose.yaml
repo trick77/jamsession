@@ -1,0 +1,86 @@
+# jamsession on the Raspberry Pi, behind Caddy. Settings in .env (see .env.example).
+#
+# First run:
+#   mkdir -p data && sudo chown -R 65532:65532 data   # the image's uid owns ./data
+#   docker compose up -d
+# This file and .env are all the Pi needs: the Caddyfile is inline (configs below, compose 2.23+).
+
+services:
+  caddy:
+    # Prebuilt Caddy + Porkbun DNS module.
+    image: ghcr.io/serfriz/caddy-porkbun:2
+    restart: unless-stopped
+    ports:
+      # Bare port, all interfaces (an IP-qualified bind can be lost at boot); LAN_CIDR limits who gets in. No port
+      # 80: DNS-01 needs none.
+      - "${CADDY_BIND:-9443}:443"
+    environment:
+      # The host's zone, from TIMEZONE in .env (the container's TZ).
+      TZ: ${TIMEZONE}
+      PORKBUN_API_KEY: ${PORKBUN_API_KEY:?set it in .env}
+      PORKBUN_API_SECRET_KEY: ${PORKBUN_API_SECRET_KEY:?set it in .env}
+      PUBLIC_FQDN: ${PUBLIC_FQDN:?set it in .env, the name on the certificate}
+      LAN_CIDR: ${LAN_CIDR:?set it in .env, the subnet this host is on}
+    configs:
+      - source: caddyfile
+        target: /etc/caddy/Caddyfile
+    volumes:
+      # The account key and the issued certificate. Losing it means re-issuing, which is rate limited: keep it.
+      - ./caddy/data:/data
+      - ./caddy/config:/config
+    depends_on:
+      jamsession:
+        condition: service_healthy
+
+  jamsession:
+    # Every release moves latest: docker compose pull && docker compose up -d
+    image: ghcr.io/trick77/jamsession:latest
+    restart: unless-stopped
+    # distroless nonroot's own uid, never 1000 (the host's first user). Host ./data must belong to it.
+    user: "65532:65532"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    # Named one by one, not env_file: the Porkbun keys in .env are Caddy's, never the app's.
+    environment:
+      TZ: ${TIMEZONE}
+      BACKEND_LOG_LEVEL: ${BACKEND_LOG_LEVEL:-info}
+    # No "ports:" on purpose: only Caddy reaches it, and Caddy lets in the LAN alone. There is no sign-in.
+    volumes:
+      # app.db
+      - ./data:/data
+    labels:
+      ship.deploy: "true"
+    healthcheck:
+      # The binary probes itself: distroless has no wget. Exec form, no shell.
+      test: ["CMD", "/app/server", "-healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+configs:
+  # TLS by DNS-01 against Porkbun: a publicly trusted certificate for a host only the LAN reaches. $$ is a literal
+  # $ for compose: Caddy reads {$PUBLIC_FQDN} and {$LAN_CIDR} from the environment above.
+  caddyfile:
+    content: |
+      {$$PUBLIC_FQDN} {
+      	tls {
+      		dns porkbun {
+      			api_key {env.PORKBUN_API_KEY}
+      			api_secret_key {env.PORKBUN_API_SECRET_KEY}
+      		}
+      		# No propagation check from here: a LAN DNS that intercepts port 53 never shows the TXT record and the
+      		# check times out while public DNS has it (scener's NAS). Porkbun publishes at once: wait a minute, then
+      		# Let's Encrypt checks from outside.
+      		propagation_delay 1m
+      		propagation_timeout -1
+      	}
+      	# LAN only. Must match the Pi's subnet: a mismatch 403s you too and looks like a broken proxy.
+      	@lan remote_ip {$$LAN_CIDR}
+      	handle @lan {
+      		reverse_proxy jamsession:8080
+      	}
+      	respond 403
+      }
