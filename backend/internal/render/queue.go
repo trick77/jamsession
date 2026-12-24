@@ -1,0 +1,724 @@
+package render
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/trick77/ship/kit/logging"
+
+	"github.com/trick77/jamsession/backend/internal/api"
+	"github.com/trick77/jamsession/backend/internal/store"
+	"github.com/trick77/jamsession/backend/internal/workerapi"
+)
+
+// Takes per recording.
+const (
+	DefaultCount = 3
+	MaxCount     = 8
+)
+
+// audioDir is where the takes' files live, below the data directory. Stored names start with it.
+const audioDir = "audio"
+
+// Errors of Record.
+var (
+	// ErrNoStyle is a recording asked for without a style: the worker needs to know how the song sounds.
+	ErrNoStyle = errors.New("render: a recording needs a style")
+	// ErrCount is a number of takes outside 1 to MaxCount.
+	ErrCount = errors.New("render: between 1 and 8 takes")
+)
+
+// errEmptyAudio is a finished take whose file came without a byte: nothing a retry would change.
+var errEmptyAudio = errors.New("the worker sent an empty file")
+
+// Store is what the queue needs of the database; *store.Store has it.
+type Store interface {
+	Song(ctx context.Context, id string) (store.Song, error)
+	Lyrics(ctx context.Context, id string) (store.Lyrics, error)
+	Style(ctx context.Context, id string) (store.Style, error)
+	AddItem(ctx context.Context, it store.Item) (store.Item, error)
+	AddRecording(ctx context.Context, songID, lyricsID, styleID string, seeds []int64) (store.Recording, error)
+	Recording(ctx context.Context, id string) (store.Recording, error)
+	ClaimRecording(ctx context.Context) (store.Recording, bool, error)
+	RunningRecordings(ctx context.Context) ([]store.Recording, error)
+	OpenRecordings(ctx context.Context) (int, error)
+	FinishRecording(ctx context.Context, id, status, errText string) error
+	CancelRecordings(ctx context.Context, songID string) ([]store.Recording, error)
+	UpdateTake(ctx context.Context, t store.Take) error
+	SetSeed(ctx context.Context, takeID string, seed int64) error
+	UseTake(ctx context.Context, songID, takeID string) error
+}
+
+// Worker is the worker on the Mac; *Client has it.
+type Worker interface {
+	Info(ctx context.Context) (workerapi.Info, error)
+	Record(ctx context.Context, req workerapi.RecordRequest) ([]workerapi.Take, error)
+	Take(ctx context.Context, id string) (workerapi.Take, error)
+	Stop(ctx context.Context, id string) (workerapi.Take, error)
+	Audio(ctx context.Context, id string, dst io.Writer) error
+}
+
+// Options is the queue's timing. A zero field takes its default.
+type Options struct {
+	// PollInterval is the pause between two looks at the running takes; 2 s.
+	PollInterval time.Duration
+	// RetryMin and RetryMax bound the pause before asking a worker again that did not answer or was not ready: it
+	// doubles from RetryMin to RetryMax; 2 s and 30 s.
+	RetryMin time.Duration
+	RetryMax time.Duration
+	// CallTimeout bounds one JSON call to the worker; 30 s.
+	CallTimeout time.Duration
+	// AudioTimeout bounds the download of one take; 10 min.
+	AudioTimeout time.Duration
+	// StopTimeout bounds stopping a cancelled song's takes, all together: Cancel answers a request; 5 s.
+	StopTimeout time.Duration
+	// StatusTimeout bounds the worker's answer to Status, StatusTTL is how long that answer is reused; 2 s and 3 s.
+	StatusTimeout time.Duration
+	StatusTTL     time.Duration
+}
+
+func (o Options) withDefaults() Options {
+	def := func(d *time.Duration, v time.Duration) {
+		if *d <= 0 {
+			*d = v
+		}
+	}
+	def(&o.PollInterval, 2*time.Second)
+	def(&o.RetryMin, 2*time.Second)
+	def(&o.RetryMax, 30*time.Second)
+	def(&o.CallTimeout, 30*time.Second)
+	def(&o.AudioTimeout, 10*time.Minute)
+	def(&o.StopTimeout, 5*time.Second)
+	def(&o.StatusTimeout, 2*time.Second)
+	def(&o.StatusTTL, 3*time.Second)
+	if o.RetryMax < o.RetryMin {
+		o.RetryMax = o.RetryMin
+	}
+	return o
+}
+
+// Queue is the recording queue: an api.Recorder whose Run loop works the recordings off, one at a time.
+type Queue struct {
+	st      Store
+	w       Worker
+	n       api.Notifier
+	dataDir string
+	log     *slog.Logger
+	o       Options
+	now     func() time.Time
+
+	// wake holds at most one token: a recording was queued since the loop last looked.
+	wake chan struct{}
+
+	mu sync.Mutex
+	// current is the recording the loop works on, interrupt what makes it look at its status now.
+	current   string
+	interrupt context.CancelFunc
+
+	statusMu sync.Mutex
+	statusAt time.Time
+	status   api.Status
+}
+
+// New returns a queue over st that records at w and keeps the audio below dataDir. Run works it off.
+func New(st Store, w Worker, n api.Notifier, dataDir string, log *slog.Logger, o Options) *Queue {
+	return &Queue{st: st, w: w, n: n, dataDir: dataDir, log: log, o: o.withDefaults(), now: time.Now,
+		wake: make(chan struct{}, 1)}
+}
+
+// Record queues count takes of the song (0 means DefaultCount) and puts the recording's card into the thread.
+// lyricsID may be empty for an instrumental. A version that is not the song's is store.ErrNotFound.
+func (q *Queue) Record(ctx context.Context, songID, lyricsID, styleID string, count int) (string, error) {
+	if count == 0 {
+		count = DefaultCount
+	}
+	if count < 1 || count > MaxCount {
+		return "", ErrCount
+	}
+	if styleID == "" {
+		return "", ErrNoStyle
+	}
+	style, err := q.st.Style(ctx, styleID)
+	if err != nil {
+		return "", err
+	}
+	if style.SongID != songID {
+		return "", store.ErrNotFound
+	}
+	if lyricsID != "" {
+		lyrics, err := q.st.Lyrics(ctx, lyricsID)
+		if err != nil {
+			return "", err
+		}
+		if lyrics.SongID != songID {
+			return "", store.ErrNotFound
+		}
+	}
+	// Seeds of 0: the worker draws them, and reports each with its take.
+	rec, err := q.st.AddRecording(ctx, songID, lyricsID, styleID, make([]int64, count))
+	if err != nil {
+		return "", err
+	}
+	if _, err := q.st.AddItem(ctx, store.Item{SongID: songID, Kind: store.ItemRecording, Ref: rec.ID}); err != nil {
+		// Without its card nobody would see the recording, or could cancel it.
+		if ferr := q.st.FinishRecording(context.WithoutCancel(ctx), rec.ID, store.RecordingFailed, "no card: "+err.Error()); ferr != nil {
+			q.log.ErrorContext(ctx, "recording without a card left queued", "recording", rec.ID, logging.Err(ferr))
+		}
+		return "", err
+	}
+	q.n.Changed(songID)
+	select {
+	case q.wake <- struct{}{}:
+	default:
+	}
+	return rec.ID, nil
+}
+
+// Cancel stops the song's queued and running recordings, and their takes at the worker as far as it answers.
+func (q *Queue) Cancel(ctx context.Context, songID string) error {
+	recs, err := q.st.CancelRecordings(ctx, songID)
+	if err != nil {
+		return err
+	}
+	if len(recs) == 0 {
+		return nil
+	}
+	q.mu.Lock()
+	for _, r := range recs {
+		if r.ID == q.current {
+			q.interrupt()
+		}
+	}
+	q.mu.Unlock()
+	// The page learns of the cancel before the worker does: a sleeping Mac must not hold it back.
+	q.n.Changed(songID)
+
+	// The caller going away must not leave the Mac recording.
+	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), q.o.StopTimeout)
+	defer cancel()
+	for _, r := range recs {
+		q.stop(sctx, r.Takes)
+	}
+	return nil
+}
+
+// stop ends the takes the worker may still be recording. Best effort: a worker that does not answer has either
+// nothing running or finishes takes nobody fetches.
+func (q *Queue) stop(ctx context.Context, takes []store.Take) {
+	for _, t := range takes {
+		if t.WorkerRef == "" || !open(t) {
+			continue
+		}
+		if _, err := q.w.Stop(ctx, t.WorkerRef); err != nil {
+			q.log.InfoContext(ctx, "take not stopped at the worker", "take", t.ID, logging.Err(err))
+		}
+	}
+}
+
+// Status says whether the worker answers and how much waits. The worker's answer is reused for StatusTTL, so a
+// page full of status calls asks the Mac once.
+func (q *Queue) Status(ctx context.Context) api.Status {
+	st := q.workerStatus(ctx)
+	n, err := q.st.OpenRecordings(ctx)
+	if err != nil {
+		q.log.ErrorContext(ctx, "count open recordings", logging.Err(err))
+	}
+	st.Waiting = n
+	return st
+}
+
+func (q *Queue) workerStatus(ctx context.Context) api.Status {
+	// Held across the call: callers that arrive meanwhile wait for the one answer instead of asking too.
+	q.statusMu.Lock()
+	defer q.statusMu.Unlock()
+	if !q.statusAt.IsZero() && q.now().Sub(q.statusAt) < q.o.StatusTTL {
+		return q.status
+	}
+	ictx, cancel := context.WithTimeout(ctx, q.o.StatusTimeout)
+	defer cancel()
+	info, err := q.w.Info(ictx)
+	var st api.Status
+	var se *StatusError
+	switch {
+	case errors.As(err, &se):
+		// Something answers on the Mac, just not with an Info: the worker is up, its music service is not.
+		st.Worker = api.WorkerLoading
+	case err != nil:
+		st.Worker = api.WorkerAway
+	case !info.Ready:
+		st = api.Status{Worker: api.WorkerLoading, Model: info.Model}
+	case info.Busy:
+		st = api.Status{Worker: api.WorkerBusy, Model: info.Model}
+	default:
+		st = api.Status{Worker: api.WorkerReady, Model: info.Model}
+	}
+	// A caller that left says nothing about the worker: do not keep "away" for the next one.
+	if ctx.Err() == nil {
+		q.status, q.statusAt = st, q.now()
+	}
+	return st
+}
+
+// Run works the queue off, one recording at a time and the oldest first, until ctx ends. It then returns nil and
+// leaves a running recording as it is: the next Run picks it up and follows the takes the worker already has.
+func (q *Queue) Run(ctx context.Context) error {
+	q.sweep()
+	retry := q.backoff()
+	var resume []store.Recording
+	for {
+		var err error
+		if resume, err = q.st.RunningRecordings(ctx); err == nil {
+			break
+		}
+		if ctx.Err() != nil {
+			return nil
+		}
+		q.log.ErrorContext(ctx, "list running recordings", logging.Err(err))
+		if !sleep(ctx, retry.next()) {
+			return nil
+		}
+	}
+	for _, rec := range resume {
+		q.work(ctx, rec.ID)
+	}
+	retry.reset()
+	for ctx.Err() == nil {
+		rec, ok, err := q.st.ClaimRecording(ctx)
+		switch {
+		case ctx.Err() != nil:
+		case err != nil:
+			q.log.ErrorContext(ctx, "claim a recording", logging.Err(err))
+			sleep(ctx, retry.next())
+		case ok:
+			retry.reset()
+			q.work(ctx, rec.ID)
+		default:
+			retry.reset()
+			select {
+			case <-ctx.Done():
+			case <-q.wake:
+			}
+		}
+	}
+	return nil
+}
+
+// sweep removes downloads a crash left half-written.
+func (q *Queue) sweep() {
+	parts, _ := filepath.Glob(filepath.Join(q.dataDir, audioDir, "*.part"))
+	for _, p := range parts {
+		_ = os.Remove(p)
+	}
+}
+
+// work follows one running recording to its end: done, failed, cancelled by somebody else, or ctx over. Every
+// round reads the recording again, so a restart, a cancel and a rating written meanwhile are all just the state
+// it finds.
+func (q *Queue) work(ctx context.Context, id string) {
+	// wctx ends early when the recording is cancelled, so a wait or a download does not sit it out.
+	wctx, interrupt := context.WithCancel(ctx)
+	defer interrupt()
+	q.mu.Lock()
+	q.current, q.interrupt = id, interrupt
+	q.mu.Unlock()
+	defer func() {
+		q.mu.Lock()
+		q.current, q.interrupt = "", nil
+		q.mu.Unlock()
+	}()
+
+	log := q.log.With("recording", id)
+	retry := q.backoff()
+	for wctx.Err() == nil {
+		rec, err := q.st.Recording(wctx, id)
+		if errors.Is(err, store.ErrNotFound) {
+			return // the song was deleted
+		}
+		if err != nil {
+			if wctx.Err() == nil {
+				log.ErrorContext(ctx, "read the recording", logging.Err(err))
+				sleep(wctx, retry.next())
+			}
+			continue
+		}
+		if rec.Status != store.RecordingRunning {
+			return // cancelled: whoever cancelled it stopped its takes
+		}
+
+		var unsent, running []store.Take
+		for _, t := range rec.Takes {
+			switch {
+			case !open(t):
+			case t.WorkerRef == "":
+				unsent = append(unsent, t)
+			default:
+				running = append(running, t)
+			}
+		}
+		switch {
+		case len(unsent) > 0:
+			// Also after a restart: only the takes the worker never got are asked for again.
+			if q.send(ctx, wctx, log, rec, unsent, &retry) == stopped {
+				return
+			}
+		case len(running) > 0:
+			changed, reached, final := false, false, 0
+			for _, t := range running {
+				c, r, f := q.poll(wctx, log, t)
+				changed, reached = changed || c, reached || r
+				if f {
+					final++
+				}
+			}
+			if changed {
+				q.n.Changed(rec.SongID)
+			}
+			switch {
+			case final == len(running):
+				// Nothing left to wait for: finish in the next round, now.
+			case reached:
+				retry.reset()
+				sleep(wctx, q.o.PollInterval)
+			default:
+				sleep(wctx, retry.next())
+			}
+		default:
+			if err := q.finish(wctx, rec); err != nil {
+				if wctx.Err() == nil {
+					log.ErrorContext(ctx, "finish the recording", logging.Err(err))
+					sleep(wctx, retry.next())
+				}
+				continue
+			}
+			return
+		}
+	}
+}
+
+// outcome of a step of work.
+type outcome int
+
+const (
+	goOn outcome = iota
+	stopped
+)
+
+// send asks the worker for the takes it does not have yet. A worker that is away or not ready is asked again
+// after a pause, for as long as the recording is wanted; one that refuses the request fails those takes.
+func (q *Queue) send(ctx, wctx context.Context, log *slog.Logger, rec store.Recording, unsent []store.Take, retry *backoff) outcome {
+	req, err := q.request(wctx, rec, len(unsent))
+	if errors.Is(err, store.ErrNotFound) || errors.Is(err, ErrNoStyle) {
+		q.failTakes(wctx, log, unsent, "nothing to record from: "+err.Error())
+		return goOn
+	}
+	if err != nil {
+		if wctx.Err() == nil {
+			log.ErrorContext(ctx, "read what to record", logging.Err(err))
+			sleep(wctx, retry.next())
+		}
+		return goOn
+	}
+
+	// Not wctx: a cancel that cut the request short would lose the ids of takes the worker did start, and with
+	// them the way to stop them.
+	cctx, cancel := context.WithTimeout(ctx, q.o.CallTimeout)
+	started, err := q.w.Record(cctx, req)
+	cancel()
+	if err != nil {
+		if refused(err) {
+			log.WarnContext(ctx, "the worker refused the recording", logging.Err(err))
+			q.failTakes(wctx, log, unsent, err.Error())
+			return goOn
+		}
+		if ctx.Err() == nil {
+			log.InfoContext(ctx, "the worker is not ready, asking again", logging.Err(err))
+			sleep(wctx, retry.next())
+		}
+		return goOn
+	}
+	retry.reset()
+
+	sent := make([]store.Take, 0, len(unsent))
+	for i, t := range unsent {
+		if i >= len(started) || started[i].ID == "" {
+			t.Status, t.Error = store.TakeFailed, "the worker started fewer takes than asked for"
+		} else {
+			apply(&t, started[i])
+			t.WorkerRef = started[i].ID
+			sent = append(sent, t)
+		}
+		// Stored whatever happens meanwhile: an id lost to a cancel or a shutdown is a take nobody can stop or
+		// follow, and the next start would ask for it a second time.
+		sctx := context.WithoutCancel(ctx)
+		if err := q.st.UpdateTake(sctx, t); err != nil && !errors.Is(err, store.ErrNotFound) {
+			log.ErrorContext(ctx, "store the worker's take", "take", t.ID, logging.Err(err))
+		}
+		if i < len(started) && started[i].Seed != 0 {
+			_ = q.st.SetSeed(sctx, t.ID, started[i].Seed)
+		}
+	}
+
+	// A cancel that came while the worker was asked found no takes to stop: they are stopped here.
+	cur, err := q.st.Recording(context.WithoutCancel(ctx), rec.ID)
+	if errors.Is(err, store.ErrNotFound) || (err == nil && cur.Status != store.RecordingRunning) {
+		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), q.o.StopTimeout)
+		defer cancel()
+		q.stop(sctx, sent)
+		return stopped
+	}
+	q.n.Changed(rec.SongID)
+	return goOn
+}
+
+// request builds what the worker is asked from the recording's versions.
+func (q *Queue) request(ctx context.Context, rec store.Recording, count int) (workerapi.RecordRequest, error) {
+	style, err := q.st.Style(ctx, rec.StyleID)
+	if err != nil {
+		return workerapi.RecordRequest{}, err
+	}
+	req := workerapi.RecordRequest{
+		Caption:  style.Caption,
+		Seconds:  style.Seconds,
+		BPM:      style.BPM,
+		Keyscale: style.Keyscale,
+		Beats:    style.Beats,
+		Count:    count,
+	}
+	if strings.TrimSpace(req.Caption) == "" {
+		// The summary is written for the reader, but it does say how the song sounds.
+		req.Caption = style.Summary
+	}
+	if strings.TrimSpace(req.Caption) == "" {
+		return workerapi.RecordRequest{}, ErrNoStyle
+	}
+	if rec.LyricsID != "" {
+		lyrics, err := q.st.Lyrics(ctx, rec.LyricsID)
+		if err != nil {
+			return workerapi.RecordRequest{}, err
+		}
+		req.Lyrics, req.Language = lyrics.Body, lyrics.Language
+	}
+	return req, nil
+}
+
+func (q *Queue) failTakes(ctx context.Context, log *slog.Logger, takes []store.Take, reason string) {
+	for _, t := range takes {
+		t.Status, t.Error = store.TakeFailed, reason
+		if err := q.st.UpdateTake(ctx, t); err != nil && !errors.Is(err, store.ErrNotFound) && ctx.Err() == nil {
+			log.ErrorContext(ctx, "fail the take", "take", t.ID, logging.Err(err))
+		}
+	}
+}
+
+// open reports whether a take may still change.
+func open(t store.Take) bool {
+	return t.Status == store.TakeQueued || t.Status == store.TakeRunning
+}
+
+// apply copies what the worker says about a take that is not over yet.
+func apply(t *store.Take, wt workerapi.Take) {
+	if wt.Status == workerapi.StatusRunning {
+		t.Status = store.TakeRunning
+	}
+	t.Stage, t.Fraction = wt.Stage, wt.Fraction
+	if wt.Seconds > 0 {
+		t.Seconds = wt.Seconds
+	}
+	if wt.Plan != nil {
+		if b, err := json.Marshal(wt.Plan); err == nil {
+			t.Plan = string(b)
+		}
+	}
+}
+
+// poll asks the worker about one take and stores what changed. reached is false when the worker could not be
+// asked or its file not fetched, final true once the take will not change any more.
+func (q *Queue) poll(ctx context.Context, log *slog.Logger, t store.Take) (changed, reached, final bool) {
+	log = log.With("take", t.ID)
+	cctx, cancel := context.WithTimeout(ctx, q.o.CallTimeout)
+	wt, err := q.w.Take(cctx, t.WorkerRef)
+	cancel()
+	if err != nil && !refused(err) {
+		if ctx.Err() == nil {
+			log.DebugContext(ctx, "the worker does not answer", logging.Err(err))
+		}
+		return false, false, false
+	}
+
+	old := t
+	fetched := ""
+	switch {
+	case err != nil:
+		// The worker does not know the take any more: its music service restarted and lost it.
+		t.Status, t.Error = store.TakeFailed, err.Error()
+	case wt.Status == workerapi.StatusFailed:
+		apply(&t, wt)
+		t.Status, t.Error = store.TakeFailed, wt.Error
+		if t.Error == "" {
+			t.Error = "the worker failed the take"
+		}
+	case wt.Status == workerapi.StatusDone || wt.Status == workerapi.StatusStopped:
+		apply(&t, wt)
+		name, err := q.fetch(ctx, t)
+		switch {
+		case err == nil:
+			t.Status, t.Stage, t.Fraction, t.Audio = store.TakeDone, "", 1, name
+			fetched = name
+		case refused(err) || errors.Is(err, errEmptyAudio):
+			// A stopped take that had recorded nothing yet has no file.
+			t.Status, t.Error = store.TakeFailed, wt.Status+" without audio: "+err.Error()
+		default:
+			if ctx.Err() == nil {
+				log.WarnContext(ctx, "fetch the take's audio, trying again", logging.Err(err))
+			}
+			return false, false, false
+		}
+	default:
+		apply(&t, wt)
+	}
+
+	if t != old {
+		if err := q.st.UpdateTake(ctx, t); err != nil {
+			if fetched != "" && errors.Is(err, store.ErrNotFound) {
+				// The song was deleted while its take came in: nothing names the file any more.
+				_ = os.Remove(filepath.Join(q.dataDir, filepath.FromSlash(fetched)))
+			}
+			if ctx.Err() == nil && !errors.Is(err, store.ErrNotFound) {
+				log.ErrorContext(ctx, "store the take", logging.Err(err))
+			}
+			return false, true, false
+		}
+		changed = true
+	}
+	if err == nil && wt.Seed != 0 && wt.Seed != t.Seed {
+		if err := q.st.SetSeed(ctx, t.ID, wt.Seed); err == nil {
+			changed = true
+		}
+	}
+	return changed, true, !open(t)
+}
+
+// fetch downloads the take's MP3 and returns its name below the data directory. The file appears under that name
+// only once it is whole: it is written beside it and renamed.
+func (q *Queue) fetch(ctx context.Context, t store.Take) (name string, err error) {
+	dir := filepath.Join(q.dataDir, audioDir)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	f, err := os.CreateTemp(dir, t.ID+".*.part")
+	if err != nil {
+		return "", err
+	}
+	defer func() {
+		if err != nil {
+			_ = f.Close()
+			_ = os.Remove(f.Name())
+		}
+	}()
+	actx, cancel := context.WithTimeout(ctx, q.o.AudioTimeout)
+	defer cancel()
+	if err := q.w.Audio(actx, t.WorkerRef, f); err != nil {
+		return "", err
+	}
+	info, err := f.Stat()
+	if err != nil {
+		return "", err
+	}
+	if info.Size() == 0 {
+		return "", errEmptyAudio
+	}
+	// Synced before the rename, or a power cut can leave the final name on empty blocks.
+	if err := f.Sync(); err != nil {
+		return "", err
+	}
+	if err := f.Close(); err != nil {
+		return "", err
+	}
+	file := t.ID + ".mp3"
+	if err := os.Rename(f.Name(), filepath.Join(dir, file)); err != nil {
+		return "", err
+	}
+	return audioDir + "/" + file, nil
+}
+
+// finish ends a recording whose takes are all over: done when at least one has audio. A song that has no current
+// take yet gets the first of them.
+func (q *Queue) finish(ctx context.Context, rec store.Recording) error {
+	var first *store.Take
+	var reasons []string
+	for i, t := range rec.Takes {
+		if t.Audio != "" {
+			if first == nil {
+				first = &rec.Takes[i]
+			}
+		} else if t.Error != "" {
+			reasons = append(reasons, t.Error)
+		}
+	}
+	if first == nil {
+		reason := "no take has audio"
+		if len(reasons) > 0 {
+			reason = strings.Join(reasons, "; ")
+		}
+		q.log.WarnContext(ctx, "recording failed", "recording", rec.ID, "reason", reason)
+		if err := q.st.FinishRecording(ctx, rec.ID, store.RecordingFailed, reason); err != nil {
+			return err
+		}
+		q.n.Changed(rec.SongID)
+		return nil
+	}
+	song, err := q.st.Song(ctx, rec.SongID)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if song.TakeID == "" {
+		if err := q.st.UseTake(ctx, rec.SongID, first.ID); err != nil && !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+	}
+	if err := q.st.FinishRecording(ctx, rec.ID, store.RecordingDone, ""); err != nil {
+		return err
+	}
+	q.n.Changed(rec.SongID)
+	return nil
+}
+
+// backoff is the pause before the next try, doubling from min to max.
+type backoff struct {
+	min, max, cur time.Duration
+}
+
+func (q *Queue) backoff() backoff {
+	return backoff{min: q.o.RetryMin, max: q.o.RetryMax}
+}
+
+func (b *backoff) next() time.Duration {
+	d := max(b.cur, b.min)
+	b.cur = min(d*2, b.max)
+	return d
+}
+
+func (b *backoff) reset() { b.cur = 0 }
+
+// sleep waits d or until ctx ends; false when ctx ended.
+func sleep(ctx context.Context, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
+	}
+}

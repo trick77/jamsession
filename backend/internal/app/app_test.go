@@ -1,52 +1,284 @@
 package app
 
 import (
+	"bufio"
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
+	"github.com/trick77/ship/kit/waittest"
+
+	"github.com/trick77/jamsession/backend/internal/api"
+	"github.com/trick77/jamsession/backend/internal/events"
 	"github.com/trick77/jamsession/backend/internal/store"
+	"github.com/trick77/jamsession/backend/internal/tags"
 )
 
-func newApp(t *testing.T) (*store.Store, http.Handler) {
+var (
+	_ Store  = (*store.Store)(nil)
+	_ Events = (*events.Hub)(nil)
+	_ Tagger = tags.Write
+)
+
+// said is one Say call.
+type said struct {
+	song string
+	msg  api.Message
+}
+
+// fakeTalker takes messages and answers nothing.
+type fakeTalker struct {
+	mu      sync.Mutex
+	err     error
+	said    []said
+	cancels []string
+}
+
+func (f *fakeTalker) Say(_ context.Context, songID string, msg api.Message) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.err != nil {
+		return f.err
+	}
+	f.said = append(f.said, said{songID, msg})
+	return nil
+}
+
+func (f *fakeTalker) Cancel(songID string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.cancels = append(f.cancels, songID)
+}
+
+type fakeRecorder struct {
+	mu      sync.Mutex
+	err     error
+	cancels []string
+	status  api.Status
+}
+
+func (f *fakeRecorder) Record(context.Context, string, string, string, int) (string, error) {
+	return "", errors.New("not used by the HTTP layer")
+}
+
+func (f *fakeRecorder) Cancel(_ context.Context, songID string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.cancels = append(f.cancels, songID)
+	return f.err
+}
+
+func (f *fakeRecorder) Status(context.Context) api.Status { return f.status }
+
+// countingHub is the real hub that also counts the notifications per song.
+type countingHub struct {
+	*events.Hub
+	mu sync.Mutex
+	n  map[string]int
+}
+
+func (c *countingHub) Changed(songID string) {
+	c.mu.Lock()
+	c.n[songID]++
+	c.mu.Unlock()
+	c.Hub.Changed(songID)
+}
+
+func (c *countingHub) count(songID string) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.n[songID]
+}
+
+// fakeTagger marks what it copies and keeps the tag it was given.
+type fakeTagger struct {
+	err error
+	got tags.Tags
+}
+
+func (f *fakeTagger) write(dst io.Writer, src io.Reader, t tags.Tags) error {
+	f.got = t
+	if _, err := io.WriteString(dst, "TAGGED:"); err != nil {
+		return err
+	}
+	if f.err != nil {
+		// Fails after it began to write, as a tagger that chokes on the audio would.
+		return f.err
+	}
+	_, err := io.Copy(dst, src)
+	return err
+}
+
+type rig struct {
+	t       *testing.T
+	st      *store.Store
+	talker  *fakeTalker
+	rec     *fakeRecorder
+	hub     *countingHub
+	tagger  *fakeTagger
+	dataDir string
+	h       http.Handler
+}
+
+func newRig(t *testing.T) *rig {
 	t.Helper()
-	st, err := store.Open(t.Context(), t.TempDir())
+	// Below the temp directory, so a test can put a file beside the data directory.
+	dataDir := filepath.Join(t.TempDir(), "data")
+	st, err := store.Open(t.Context(), dataDir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
+	r := &rig{t: t, st: st, talker: &fakeTalker{}, rec: &fakeRecorder{}, tagger: &fakeTagger{}, dataDir: dataDir,
+		hub: &countingHub{Hub: events.New(), n: map[string]int{}}}
+	t.Cleanup(r.hub.Close)
 	static := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "shell") })
-	a := &App{Store: st, Log: slog.New(slog.DiscardHandler)}
-	return st, a.Handler(static)
+	a := &App{Store: st, Talker: r.talker, Recorder: r.rec, Events: r.hub, DataDir: dataDir, Tag: r.tagger.write,
+		Log: slog.New(slog.DiscardHandler)}
+	r.h = a.Handler(static)
+	return r
 }
 
-func get(h http.Handler, path string) *httptest.ResponseRecorder {
+// do sends a request; a body that is not a string is sent as JSON.
+func (r *rig) do(method, path string, body any, header ...string) *httptest.ResponseRecorder {
+	r.t.Helper()
+	var rd io.Reader
+	switch b := body.(type) {
+	case nil:
+	case string:
+		rd = strings.NewReader(b)
+	default:
+		raw, err := json.Marshal(b)
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		rd = strings.NewReader(string(raw))
+	}
+	req := httptest.NewRequest(method, path, rd)
+	for i := 0; i+1 < len(header); i += 2 {
+		req.Header.Set(header[i], header[i+1])
+	}
 	w := httptest.NewRecorder()
-	h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
+	r.h.ServeHTTP(w, req)
 	return w
 }
 
-func TestSongs(t *testing.T) {
-	st, h := newApp(t)
+// want fails unless the response has that status; an error status must carry the JSON error body.
+func (r *rig) want(w *httptest.ResponseRecorder, status int) {
+	r.t.Helper()
+	if w.Code != status {
+		r.t.Fatalf("status %d, want %d; body %q", w.Code, status, w.Body.String())
+	}
+	if status >= 400 {
+		var e struct {
+			Error string `json:"error"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &e); err != nil || e.Error == "" {
+			r.t.Fatalf("error body %q, want {\"error\": ...}", w.Body.String())
+		}
+	}
+}
 
-	w := get(h, "/api/songs")
+func decode[T any](t *testing.T, w *httptest.ResponseRecorder) T {
+	t.Helper()
+	var v T
+	if err := json.Unmarshal(w.Body.Bytes(), &v); err != nil {
+		t.Fatalf("%v in %q", err, w.Body.String())
+	}
+	return v
+}
+
+// song is a song with lyrics, a style and one recording of two takes; the first take has audio on disk.
+type song struct {
+	store.Song
+	lyrics store.Lyrics
+	style  store.Style
+	rec    store.Recording
+	// audio is the content of the first take's file.
+	audio string
+}
+
+func (r *rig) newSong(artist, title string) song {
+	r.t.Helper()
+	ctx := r.t.Context()
+	s, err := r.st.CreateSong(ctx, artist)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	if title != "" {
+		if err := r.st.SetTitle(ctx, s.ID, title); err != nil {
+			r.t.Fatal(err)
+		}
+	}
+	out := song{audio: "0123456789"}
+	if out.lyrics, err = r.st.AddLyrics(ctx, s.ID, "[verse]\nDer Zug rollt an\nund keiner steigt aus\n\n[chorus]\nNachtzug", "de"); err != nil {
+		r.t.Fatal(err)
+	}
+	if out.style, err = r.st.AddStyle(ctx, store.Style{SongID: s.ID, Summary: "warm", Caption: "warm folk"}); err != nil {
+		r.t.Fatal(err)
+	}
+	if out.rec, err = r.st.AddRecording(ctx, s.ID, out.lyrics.ID, out.style.ID, []int64{1, 2}); err != nil {
+		r.t.Fatal(err)
+	}
+	r.setAudio(out.rec.Takes[0], "audio/"+out.rec.Takes[0].ID+".mp3")
+	r.write("audio/"+out.rec.Takes[0].ID+".mp3", out.audio)
+	if out.Song, err = r.st.Song(ctx, s.ID); err != nil {
+		r.t.Fatal(err)
+	}
+	return out
+}
+
+// setAudio stores name as the take's audio file.
+func (r *rig) setAudio(take store.Take, name string) {
+	r.t.Helper()
+	take.Status, take.Audio = store.TakeDone, name
+	if err := r.st.UpdateTake(r.t.Context(), take); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+// write puts a file below the data directory (or, with "..", beside it).
+func (r *rig) write(name, content string) {
+	r.t.Helper()
+	path := filepath.Join(r.dataDir, filepath.FromSlash(name))
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		r.t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+func (r *rig) stored(id string) store.Song {
+	r.t.Helper()
+	s, err := r.st.Song(r.t.Context(), id)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return s
+}
+
+func TestSongs(t *testing.T) {
+	r := newRig(t)
+	w := r.do(http.MethodGet, "/api/songs", nil)
 	if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != "[]" {
 		t.Fatalf("empty: %d %q, want 200 []", w.Code, w.Body.String())
 	}
-
-	want, err := st.CreateSong(t.Context(), "Nachtzug")
+	want, err := r.st.CreateSong(t.Context(), "Nachtzug")
 	if err != nil {
 		t.Fatal(err)
 	}
-	w = get(h, "/api/songs")
-	var got []store.Song
-	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
-		t.Fatalf("%v in %q", err, w.Body.String())
-	}
+	w = r.do(http.MethodGet, "/api/songs", nil)
+	got := decode[[]store.Song](t, w)
 	if len(got) != 1 || got[0] != want {
 		t.Fatalf("got %#v, want %#v", got, want)
 	}
@@ -55,51 +287,591 @@ func TestSongs(t *testing.T) {
 	}
 }
 
-func TestSongs_StoreDown(t *testing.T) {
-	st, h := newApp(t)
-	_ = st.Close()
-	w := get(h, "/api/songs")
-	if w.Code != http.StatusInternalServerError {
-		t.Fatalf("status %d, want 500", w.Code)
-	}
-	// The cause goes to the log, not to the caller.
-	if strings.Contains(w.Body.String(), "sql") || strings.Contains(w.Body.String(), "closed") {
-		t.Errorf("body leaks the cause: %s", w.Body.String())
+func TestStoreDown(t *testing.T) {
+	r := newRig(t)
+	s := r.newSong("A", "T")
+	_ = r.st.Close()
+	for _, tc := range []struct {
+		method, path string
+		body         any
+	}{
+		{http.MethodGet, "/api/songs", nil},
+		{http.MethodPost, "/api/songs", api.NewSong{Text: "hi"}},
+		{http.MethodGet, "/api/songs/" + s.ID, nil},
+		{http.MethodDelete, "/api/songs/" + s.ID, nil},
+		{http.MethodPost, "/api/songs/" + s.ID + "/messages", api.Message{Text: "hi"}},
+		{http.MethodPost, "/api/songs/" + s.ID + "/use", api.Use{Title: "x"}},
+		{http.MethodPost, "/api/songs/" + s.ID + "/cancel", nil},
+		{http.MethodGet, "/api/songs/" + s.ID + "/events", nil},
+		{http.MethodPost, "/api/takes/" + s.rec.Takes[0].ID + "/rating", api.Rating{Rating: 1}},
+		{http.MethodGet, "/api/takes/" + s.rec.Takes[0].ID + "/audio", nil},
+		{http.MethodGet, "/api/takes/" + s.rec.Takes[0].ID + "/download", nil},
+	} {
+		w := r.do(tc.method, tc.path, tc.body)
+		if w.Code != http.StatusInternalServerError {
+			t.Errorf("%s %s: status %d, want 500", tc.method, tc.path, w.Code)
+			continue
+		}
+		r.want(w, http.StatusInternalServerError)
+		// The cause goes to the log, not to the caller.
+		if body := w.Body.String(); strings.Contains(body, "sql") || strings.Contains(body, "closed") {
+			t.Errorf("%s %s: body leaks the cause: %s", tc.method, tc.path, body)
+		}
 	}
 }
 
 func TestRoutes(t *testing.T) {
-	_, h := newApp(t)
-	for path, want := range map[string]int{
-		"/":            http.StatusOK,
-		"/songs/abc":   http.StatusOK,
-		"/api/nothing": http.StatusNotFound,
-		"/api/":        http.StatusNotFound,
-		"/readyz":      http.StatusNotFound, // kit's probes answer this host only; httptest's peer is 192.0.2.1
+	r := newRig(t)
+	s := r.newSong("A", "T")
+	for _, tc := range []struct {
+		method, path string
+		want         int
+	}{
+		{http.MethodGet, "/", http.StatusOK},
+		{http.MethodGet, "/songs/abc", http.StatusOK},
+		{http.MethodGet, "/api/nothing", http.StatusNotFound},
+		{http.MethodGet, "/api/", http.StatusNotFound},
+		// kit's probes answer this host only; httptest's peer is 192.0.2.1
+		{http.MethodGet, "/readyz", http.StatusNotFound},
+		// Only the documented methods.
+		{http.MethodPut, "/api/songs", http.StatusNotFound},
+		{http.MethodPost, "/api/songs/" + s.ID, http.StatusNotFound},
+		{http.MethodGet, "/api/songs/" + s.ID + "/messages", http.StatusNotFound},
+		{http.MethodGet, "/api/songs/" + s.ID + "/use", http.StatusNotFound},
+		{http.MethodGet, "/api/songs/" + s.ID + "/cancel", http.StatusNotFound},
+		{http.MethodPost, "/api/songs/" + s.ID + "/events", http.StatusNotFound},
+		{http.MethodGet, "/api/takes/" + s.rec.Takes[0].ID + "/rating", http.StatusNotFound},
+		{http.MethodPost, "/api/takes/" + s.rec.Takes[0].ID + "/audio", http.StatusNotFound},
+		{http.MethodDelete, "/api/takes/" + s.rec.Takes[0].ID + "/download", http.StatusNotFound},
+		{http.MethodPost, "/api/status", http.StatusNotFound},
 	} {
-		if w := get(h, path); w.Code != want {
-			t.Errorf("%s: status %d, want %d", path, w.Code, want)
+		w := r.do(tc.method, tc.path, nil)
+		if w.Code != tc.want {
+			t.Errorf("%s %s: status %d, want %d", tc.method, tc.path, w.Code, tc.want)
+		}
+		if strings.HasPrefix(tc.path, "/api/") {
+			if ct := w.Header().Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
+				t.Errorf("%s %s: Content-Type %q, want JSON", tc.method, tc.path, ct)
+			}
 		}
 	}
-	if body := get(h, "/songs/abc").Body.String(); body != "shell" {
+	if body := r.do(http.MethodGet, "/songs/abc", nil).Body.String(); body != "shell" {
 		t.Errorf("app route: %q, want the shell", body)
 	}
-	if ct := get(h, "/api/nothing").Header().Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
-		t.Errorf("unknown API path: Content-Type %q, want JSON", ct)
-	}
 	for _, path := range []string{"/readyz", "/healthz"} {
-		r := httptest.NewRequest(http.MethodGet, path, nil)
-		r.RemoteAddr = "127.0.0.1:50000"
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.RemoteAddr = "127.0.0.1:50000"
 		w := httptest.NewRecorder()
-		h.ServeHTTP(w, r)
+		r.h.ServeHTTP(w, req)
 		if w.Code != http.StatusOK {
 			t.Errorf("%s from this host: status %d, want 200", path, w.Code)
 		}
 	}
-	w := httptest.NewRecorder()
-	h.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/songs", nil))
-	// Nothing writes yet: the catch-all answers.
-	if w.Code != http.StatusNotFound {
-		t.Errorf("POST /api/songs: status %d, want 404", w.Code)
+}
+
+func TestNewSong(t *testing.T) {
+	r := newRig(t)
+	w := r.do(http.MethodPost, "/api/songs", api.NewSong{Text: "ein Lied über Nachtzüge", Artist: "Die Weichen"})
+	r.want(w, http.StatusCreated)
+	got := decode[store.Song](t, w)
+	if got.ID == "" || got.Artist != "Die Weichen" {
+		t.Fatalf("song %+v", got)
+	}
+	if got != r.stored(got.ID) {
+		t.Fatalf("answered %+v, stored %+v", got, r.stored(got.ID))
+	}
+	if len(r.talker.said) != 1 || r.talker.said[0].song != got.ID || r.talker.said[0].msg.Text != "ein Lied über Nachtzüge" {
+		t.Fatalf("said %+v, want the first message for the new song", r.talker.said)
+	}
+
+	for name, body := range map[string]any{
+		"no text":    api.NewSong{Artist: "x"},
+		"blank text": api.NewSong{Text: "  \n"},
+		"not json":   "text=hello",
+		"empty body": "",
+	} {
+		w := r.do(http.MethodPost, "/api/songs", body)
+		if w.Code != http.StatusBadRequest {
+			t.Errorf("%s: status %d, want 400", name, w.Code)
+		}
+	}
+	w = r.do(http.MethodPost, "/api/songs", api.NewSong{Text: strings.Repeat("x", maxBody)})
+	r.want(w, http.StatusRequestEntityTooLarge)
+	if songs, _ := r.st.Songs(t.Context()); len(songs) != 1 {
+		t.Fatalf("%d songs after refused requests, want 1", len(songs))
+	}
+}
+
+func TestNewSong_MessageNotTaken(t *testing.T) {
+	r := newRig(t)
+	r.talker.err = errors.New("the model's key is missing")
+	w := r.do(http.MethodPost, "/api/songs", api.NewSong{Text: "hallo"})
+	r.want(w, http.StatusInternalServerError)
+	if strings.Contains(w.Body.String(), "key") {
+		t.Errorf("body leaks the cause: %s", w.Body.String())
+	}
+	if songs, _ := r.st.Songs(t.Context()); len(songs) != 0 {
+		t.Fatalf("%d songs left without a first message, want none", len(songs))
+	}
+}
+
+func TestThread(t *testing.T) {
+	r := newRig(t)
+	s := r.newSong("A", "Nachtzug")
+	w := r.do(http.MethodGet, "/api/songs/"+s.ID, nil)
+	r.want(w, http.StatusOK)
+	th := decode[store.Thread](t, w)
+	if th.Song.ID != s.ID || th.Song.Title != "Nachtzug" || len(th.Lyrics) != 1 || len(th.Styles) != 1 ||
+		len(th.Recordings) != 1 || len(th.Recordings[0].Takes) != 2 || !th.Recordings[0].Takes[0].HasAudio {
+		t.Fatalf("thread %+v", th)
+	}
+	// Where the file lives is nobody's business.
+	if strings.Contains(w.Body.String(), ".mp3") {
+		t.Errorf("thread names the audio file: %s", w.Body.String())
+	}
+	r.want(r.do(http.MethodGet, "/api/songs/nope", nil), http.StatusNotFound)
+}
+
+func TestDeleteSong(t *testing.T) {
+	r := newRig(t)
+	s := r.newSong("A", "T")
+	other := r.newSong("B", "U")
+	file := filepath.Join(r.dataDir, "audio", s.rec.Takes[0].ID+".mp3")
+	// A second take whose file is already gone must not stop the delete.
+	r.setAudio(s.rec.Takes[1], "audio/missing.mp3")
+
+	r.want(r.do(http.MethodDelete, "/api/songs/"+s.ID, nil), http.StatusNoContent)
+	if _, err := r.st.Song(t.Context(), s.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("song after delete: %v, want not found", err)
+	}
+	if _, err := os.Stat(file); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("audio file after delete: %v, want gone", err)
+	}
+	if _, err := os.Stat(filepath.Join(r.dataDir, "audio", other.rec.Takes[0].ID+".mp3")); err != nil {
+		t.Fatalf("another song's audio: %v", err)
+	}
+	if len(r.rec.cancels) != 1 || r.rec.cancels[0] != s.ID || len(r.talker.cancels) != 1 || r.talker.cancels[0] != s.ID {
+		t.Fatalf("cancelled: recorder %v, talker %v; want the song at both", r.rec.cancels, r.talker.cancels)
+	}
+	if r.hub.count(s.ID) != 1 {
+		t.Errorf("notifications %d, want 1", r.hub.count(s.ID))
+	}
+	r.want(r.do(http.MethodDelete, "/api/songs/"+s.ID, nil), http.StatusNotFound)
+
+	// Recordings that cannot be stopped keep the song: deleted under them, their takes would come in for nothing.
+	r.rec.err = errors.New("database is locked")
+	r.want(r.do(http.MethodDelete, "/api/songs/"+other.ID, nil), http.StatusInternalServerError)
+	r.stored(other.ID)
+}
+
+func TestDeleteSong_NeverOutsideTheDataDirectory(t *testing.T) {
+	r := newRig(t)
+	s := r.newSong("A", "T")
+	r.write("../precious.mp3", "not ours")
+	r.setAudio(s.rec.Takes[1], "../precious.mp3")
+	r.want(r.do(http.MethodDelete, "/api/songs/"+s.ID, nil), http.StatusNoContent)
+	if _, err := os.Stat(filepath.Join(r.dataDir, "..", "precious.mp3")); err != nil {
+		t.Fatalf("a file outside the data directory was removed: %v", err)
+	}
+}
+
+func TestMessages(t *testing.T) {
+	r := newRig(t)
+	s := r.newSong("A", "T")
+	path := "/api/songs/" + s.ID + "/messages"
+	msg := api.Message{Text: "die Zeile ist zu lang", Marks: []api.Mark{
+		{Kind: api.MarkLine, Ref: s.lyrics.ID, Line: 2, Label: "Strophe 1, Zeile 2"},
+		{Kind: api.MarkMoment, Ref: s.rec.Takes[0].ID, Seconds: 42.5, Label: "0:42"},
+	}}
+	w := r.do(http.MethodPost, path, msg)
+	if w.Code != http.StatusAccepted || w.Body.Len() != 0 {
+		t.Fatalf("status %d body %q, want a bare 202", w.Code, w.Body.String())
+	}
+	// Marks alone say enough.
+	r.want(r.do(http.MethodPost, path, api.Message{Marks: msg.Marks[:1]}), http.StatusAccepted)
+	if len(r.talker.said) != 2 {
+		t.Fatalf("said %d times, want 2", len(r.talker.said))
+	}
+	got := r.talker.said[0]
+	if got.song != s.ID || got.msg.Text != msg.Text || len(got.msg.Marks) != 2 || got.msg.Marks[0] != msg.Marks[0] ||
+		got.msg.Marks[1] != msg.Marks[1] {
+		t.Fatalf("said %+v, want %+v", got, msg)
+	}
+
+	for name, body := range map[string]any{
+		"nothing":        api.Message{},
+		"blank":          api.Message{Text: "   "},
+		"unknown mark":   api.Message{Text: "x", Marks: []api.Mark{{Kind: "word", Ref: "r"}}},
+		"mark of no row": api.Message{Text: "x", Marks: []api.Mark{{Kind: api.MarkLine}}},
+		"not json":       "{",
+	} {
+		w := r.do(http.MethodPost, path, body)
+		if w.Code != http.StatusBadRequest {
+			t.Errorf("%s: status %d, want 400", name, w.Code)
+		}
+	}
+	r.want(r.do(http.MethodPost, "/api/songs/nope/messages", msg), http.StatusNotFound)
+	if len(r.talker.said) != 2 {
+		t.Fatalf("said %d times after refused requests, want 2", len(r.talker.said))
+	}
+
+	r.talker.err = errors.New("thread is full")
+	r.want(r.do(http.MethodPost, path, msg), http.StatusInternalServerError)
+	// The song going away between the check and the message is still "not found".
+	r.talker.err = store.ErrNotFound
+	r.want(r.do(http.MethodPost, path, msg), http.StatusNotFound)
+}
+
+func TestUse(t *testing.T) {
+	r := newRig(t)
+	s := r.newSong("A", "")
+	other := r.newSong("B", "")
+	path := "/api/songs/" + s.ID + "/use"
+
+	for name, tc := range map[string]struct {
+		in   api.Use
+		want func(store.Song) bool
+	}{
+		"lyrics": {api.Use{LyricsID: s.lyrics.ID}, func(g store.Song) bool { return g.LyricsID == s.lyrics.ID }},
+		"style":  {api.Use{StyleID: s.style.ID}, func(g store.Song) bool { return g.StyleID == s.style.ID }},
+		"take":   {api.Use{TakeID: s.rec.Takes[1].ID}, func(g store.Song) bool { return g.TakeID == s.rec.Takes[1].ID }},
+		"title":  {api.Use{Title: " Nachtzug "}, func(g store.Song) bool { return g.Title == "Nachtzug" }},
+	} {
+		before := r.hub.count(s.ID)
+		w := r.do(http.MethodPost, path, tc.in)
+		r.want(w, http.StatusOK)
+		got := decode[store.Song](t, w)
+		if !tc.want(got) || got != r.stored(s.ID) {
+			t.Errorf("%s: answered %+v, stored %+v", name, got, r.stored(s.ID))
+		}
+		if r.hub.count(s.ID) != before+1 {
+			t.Errorf("%s: notifications %d, want %d", name, r.hub.count(s.ID), before+1)
+		}
+	}
+
+	before, settled := r.hub.count(s.ID), r.stored(s.ID)
+	for name, tc := range map[string]struct {
+		path string
+		in   any
+		want int
+	}{
+		"nothing":          {path, api.Use{}, http.StatusBadRequest},
+		"two":              {path, api.Use{LyricsID: s.lyrics.ID, Title: "x"}, http.StatusBadRequest},
+		"blank title":      {path, api.Use{Title: "  "}, http.StatusBadRequest},
+		"not json":         {path, "nope", http.StatusBadRequest},
+		"unknown lyrics":   {path, api.Use{LyricsID: "nope"}, http.StatusNotFound},
+		"another's lyrics": {path, api.Use{LyricsID: other.lyrics.ID}, http.StatusNotFound},
+		"another's style":  {path, api.Use{StyleID: other.style.ID}, http.StatusNotFound},
+		"another's take":   {path, api.Use{TakeID: other.rec.Takes[0].ID}, http.StatusNotFound},
+		"unknown song":     {"/api/songs/nope/use", api.Use{Title: "x"}, http.StatusNotFound},
+	} {
+		if w := r.do(http.MethodPost, tc.path, tc.in); w.Code != tc.want {
+			t.Errorf("%s: status %d, want %d", name, w.Code, tc.want)
+		}
+	}
+	if r.hub.count(s.ID) != before || r.stored(s.ID) != settled {
+		t.Fatalf("refused requests changed the song or notified: %+v, %d notifications", r.stored(s.ID), r.hub.count(s.ID)-before)
+	}
+}
+
+func TestCancel(t *testing.T) {
+	r := newRig(t)
+	s := r.newSong("A", "T")
+	w := r.do(http.MethodPost, "/api/songs/"+s.ID+"/cancel", nil)
+	if w.Code != http.StatusNoContent || w.Body.Len() != 0 {
+		t.Fatalf("status %d body %q, want a bare 204", w.Code, w.Body.String())
+	}
+	if len(r.rec.cancels) != 1 || r.rec.cancels[0] != s.ID || len(r.talker.cancels) != 1 || r.talker.cancels[0] != s.ID {
+		t.Fatalf("cancelled: recorder %v, talker %v; want the song at both", r.rec.cancels, r.talker.cancels)
+	}
+	r.want(r.do(http.MethodPost, "/api/songs/nope/cancel", nil), http.StatusNotFound)
+	if len(r.rec.cancels) != 1 || len(r.talker.cancels) != 1 {
+		t.Fatal("an unknown song was cancelled")
+	}
+	r.rec.err = errors.New("database is locked")
+	r.want(r.do(http.MethodPost, "/api/songs/"+s.ID+"/cancel", nil), http.StatusInternalServerError)
+	// The answer being written is stopped all the same.
+	if len(r.talker.cancels) != 2 {
+		t.Fatalf("talker cancelled %d times, want 2", len(r.talker.cancels))
+	}
+}
+
+// stream opens a song's event stream and returns its lines, and what ends it from the client's side.
+func (r *rig) stream(songID string) (lines <-chan string, leave func()) {
+	r.t.Helper()
+	srv := httptest.NewServer(r.h)
+	r.t.Cleanup(srv.Close)
+	ctx, cancel := context.WithCancel(waittest.Context(r.t))
+	r.t.Cleanup(cancel)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/api/songs/"+songID+"/events", nil)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	res, err := srv.Client().Do(req)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	r.t.Cleanup(func() { _ = res.Body.Close() })
+	if res.StatusCode != http.StatusOK || !strings.HasPrefix(res.Header.Get("Content-Type"), "text/event-stream") {
+		r.t.Fatalf("stream: status %d, Content-Type %q", res.StatusCode, res.Header.Get("Content-Type"))
+	}
+	ch := make(chan string, 64)
+	go func() {
+		defer close(ch)
+		sc := bufio.NewScanner(res.Body)
+		for sc.Scan() {
+			ch <- sc.Text()
+		}
+	}()
+	return ch, cancel
+}
+
+// event waits for the next event line of the stream, skipping its other fields and keepalives.
+func event(t *testing.T, lines <-chan string) string {
+	t.Helper()
+	for {
+		line := waittest.Recv(t, "an event", lines)
+		if name, ok := strings.CutPrefix(line, "event:"); ok {
+			return strings.TrimSpace(name)
+		}
+	}
+}
+
+func TestEvents(t *testing.T) {
+	r := newRig(t)
+	s := r.newSong("A", "T")
+	other := r.newSong("B", "U")
+
+	// The headers are back, so the subscription is open: nothing sent from here on is missed.
+	lines, leave := r.stream(s.ID)
+	r.hub.Changed(s.ID)
+	if got := event(t, lines); got != EventChanged {
+		t.Fatalf("event %q, want %q", got, EventChanged)
+	}
+	// Another song's change is not this stream's; the next event is this song's own again, through a real route.
+	r.hub.Changed(other.ID)
+	r.want(r.do(http.MethodPost, "/api/takes/"+s.rec.Takes[0].ID+"/rating", api.Rating{Rating: 1}), http.StatusNoContent)
+	if got := event(t, lines); got != EventChanged {
+		t.Fatalf("event %q, want %q", got, EventChanged)
+	}
+
+	// The client leaving ends the handler, which gives up its subscription.
+	leave()
+	waittest.For(t, "the subscription closed", func() bool { return r.hub.Len() == 0 })
+}
+
+func TestEvents_Refused(t *testing.T) {
+	r := newRig(t)
+	s := r.newSong("A", "T")
+	r.want(r.do(http.MethodGet, "/api/songs/nope/events", nil), http.StatusNotFound)
+	if r.hub.Len() != 0 {
+		t.Fatal("an unknown song got a subscription")
+	}
+
+	// Shutdown ends the open streams, and refuses new ones with a hint to come back.
+	lines, _ := r.stream(s.ID)
+	r.hub.Close()
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		for range lines {
+		}
+	}()
+	waittest.Done(t, "the stream ending", ended)
+	w := r.do(http.MethodGet, "/api/songs/"+s.ID+"/events", nil)
+	r.want(w, http.StatusServiceUnavailable)
+	if w.Header().Get("Retry-After") == "" {
+		t.Error("503 without Retry-After")
+	}
+}
+
+func TestRating(t *testing.T) {
+	r := newRig(t)
+	s := r.newSong("A", "T")
+	take := s.rec.Takes[0]
+	path := "/api/takes/" + take.ID + "/rating"
+	for i, rating := range []int{1, -1, 0} {
+		w := r.do(http.MethodPost, path, api.Rating{Rating: rating})
+		if w.Code != http.StatusNoContent || w.Body.Len() != 0 {
+			t.Fatalf("rating %d: status %d body %q, want a bare 204", rating, w.Code, w.Body.String())
+		}
+		got, err := r.st.Take(t.Context(), take.ID)
+		if err != nil || got.Rating != rating {
+			t.Fatalf("stored rating %d (%v), want %d", got.Rating, err, rating)
+		}
+		if r.hub.count(s.ID) != i+1 {
+			t.Fatalf("notifications %d, want %d", r.hub.count(s.ID), i+1)
+		}
+	}
+	for name, body := range map[string]any{"too high": api.Rating{Rating: 2}, "too low": api.Rating{Rating: -2}, "not json": "+1"} {
+		if w := r.do(http.MethodPost, path, body); w.Code != http.StatusBadRequest {
+			t.Errorf("%s: status %d, want 400", name, w.Code)
+		}
+	}
+	r.want(r.do(http.MethodPost, "/api/takes/nope/rating", api.Rating{Rating: 1}), http.StatusNotFound)
+	if r.hub.count(s.ID) != 3 {
+		t.Fatalf("notifications %d after refused requests, want 3", r.hub.count(s.ID))
+	}
+}
+
+func TestAudio(t *testing.T) {
+	r := newRig(t)
+	s := r.newSong("A", "T")
+	path := "/api/takes/" + s.rec.Takes[0].ID + "/audio"
+
+	w := r.do(http.MethodGet, path, nil)
+	r.want(w, http.StatusOK)
+	if w.Body.String() != s.audio {
+		t.Fatalf("body %q, want %q", w.Body.String(), s.audio)
+	}
+	for header, want := range map[string]string{
+		"Content-Type":   "audio/mpeg",
+		"Cache-Control":  "private, max-age=31536000, immutable",
+		"Accept-Ranges":  "bytes",
+		"Content-Length": "10",
+	} {
+		if got := w.Header().Get(header); got != want {
+			t.Errorf("%s: %q, want %q", header, got, want)
+		}
+	}
+	if w.Header().Get("Content-Disposition") != "" {
+		t.Error("the player's audio is sent as an attachment")
+	}
+
+	// A player seeks with Range.
+	w = r.do(http.MethodGet, path, nil, "Range", "bytes=2-5")
+	r.want(w, http.StatusPartialContent)
+	if w.Body.String() != "2345" || w.Header().Get("Content-Range") != "bytes 2-5/10" {
+		t.Fatalf("range: body %q, Content-Range %q", w.Body.String(), w.Header().Get("Content-Range"))
+	}
+	w = r.do(http.MethodGet, path, nil, "Range", "bytes=-3")
+	if w.Code != http.StatusPartialContent || w.Body.String() != "789" {
+		t.Fatalf("suffix range: %d %q", w.Code, w.Body.String())
+	}
+	if w = r.do(http.MethodGet, path, nil, "Range", "bytes=50-"); w.Code != http.StatusRequestedRangeNotSatisfiable {
+		t.Fatalf("range past the end: status %d, want 416", w.Code)
+	}
+
+	// No audio yet, no such take.
+	r.want(r.do(http.MethodGet, "/api/takes/"+s.rec.Takes[1].ID+"/audio", nil), http.StatusNotFound)
+	r.want(r.do(http.MethodGet, "/api/takes/nope/audio", nil), http.StatusNotFound)
+}
+
+func TestAudio_NeverOutsideTheDataDirectory(t *testing.T) {
+	r := newRig(t)
+	s := r.newSong("A", "T")
+	take := s.rec.Takes[1]
+	r.write("../secret.mp3", "not for the LAN")
+	outside := filepath.Join(filepath.Dir(r.dataDir), "secret.mp3")
+	if err := os.Symlink(outside, filepath.Join(r.dataDir, "audio", "link.mp3")); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{
+		"../secret.mp3",
+		"audio/../../secret.mp3",
+		outside,          // absolute
+		"audio/link.mp3", // a symlink out of the directory
+		"audio/gone.mp3", // not there
+		"audio",          // a directory
+	} {
+		r.setAudio(take, name)
+		for _, route := range []string{"/audio", "/download"} {
+			w := r.do(http.MethodGet, "/api/takes/"+take.ID+route, nil)
+			if w.Code != http.StatusNotFound || strings.Contains(w.Body.String(), "not for the LAN") {
+				t.Errorf("%s of a take stored as %q: status %d body %q, want 404", route, name, w.Code, w.Body.String())
+			}
+		}
+	}
+	// The same take with a name inside the directory is served: the refusals above were about the names.
+	r.setAudio(take, "audio/"+s.rec.Takes[0].ID+".mp3")
+	r.want(r.do(http.MethodGet, "/api/takes/"+take.ID+"/audio", nil), http.StatusOK)
+}
+
+func TestDownload(t *testing.T) {
+	r := newRig(t)
+	s := r.newSong("Die Weichen", "Nachtzug: Zürich/Wien")
+	path := "/api/takes/" + s.rec.Takes[0].ID + "/download"
+
+	// The song's current lyrics are newer than the ones this take sings: the tag carries the take's.
+	newer, err := r.st.AddLyrics(t.Context(), s.ID, "[verse]\nganz anders", "en")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.st.UseLyrics(t.Context(), s.ID, newer.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	w := r.do(http.MethodGet, path, nil)
+	r.want(w, http.StatusOK)
+	if got, want := w.Body.String(), "TAGGED:"+s.audio; got != want {
+		t.Fatalf("body %q, want the tagged file %q", got, want)
+	}
+	want := tags.Tags{Title: "Nachtzug: Zürich/Wien", Artist: "Die Weichen", Language: "deu",
+		Lyrics: "Der Zug rollt an\nund keiner steigt aus\n\nNachtzug"}
+	if got := r.tagger.got; got.Title != want.Title || got.Artist != want.Artist || got.Lyrics != want.Lyrics ||
+		got.Language != want.Language || got.Album != "" || got.Cover != nil {
+		t.Fatalf("tag %+v, want %+v", got, want)
+	}
+	wantCD := `attachment; filename="Die Weichen - Nachtzug Z_rich Wien.mp3"; ` +
+		`filename*=UTF-8''Die%20Weichen%20-%20Nachtzug%20Z%C3%BCrich%20Wien.mp3`
+	if got := w.Header().Get("Content-Disposition"); got != wantCD {
+		t.Errorf("Content-Disposition\n got %s\nwant %s", got, wantCD)
+	}
+	if got := w.Header().Get("Content-Type"); got != "audio/mpeg" {
+		t.Errorf("Content-Type %q", got)
+	}
+	if got := w.Header().Get("Content-Length"); got != "17" {
+		t.Errorf("Content-Length %q, want the tagged file's 17", got)
+	}
+	// The tag follows the title: a renamed song must not download under its old name from a cache.
+	if got := w.Header().Get("Cache-Control"); strings.Contains(got, "immutable") || strings.Contains(got, "max-age") {
+		t.Errorf("Cache-Control %q on a file that changes with the song", got)
+	}
+
+	r.want(r.do(http.MethodGet, "/api/takes/"+s.rec.Takes[1].ID+"/download", nil), http.StatusNotFound)
+	r.want(r.do(http.MethodGet, "/api/takes/nope/download", nil), http.StatusNotFound)
+}
+
+func TestDownload_UntitledInstrumental(t *testing.T) {
+	r := newRig(t)
+	s := r.newSong("", "")
+	rec, err := r.st.AddRecording(t.Context(), s.ID, "", s.style.ID, []int64{0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.setAudio(rec.Takes[0], "audio/"+s.rec.Takes[0].ID+".mp3")
+
+	w := r.do(http.MethodGet, "/api/takes/"+rec.Takes[0].ID+"/download", nil)
+	r.want(w, http.StatusOK)
+	if got, want := w.Header().Get("Content-Disposition"), `attachment; filename="jamsession.mp3"; filename*=UTF-8''jamsession.mp3`; got != want {
+		t.Errorf("Content-Disposition %q, want %q", got, want)
+	}
+	if got := r.tagger.got; got.Title != "" || got.Artist != "" || got.Lyrics != "" || got.Language != "" {
+		t.Fatalf("tag %+v, want an empty one", got)
+	}
+}
+
+func TestDownload_TaggerFails(t *testing.T) {
+	r := newRig(t)
+	s := r.newSong("A", "T")
+	r.tagger.err = errors.New("frame too large")
+	w := r.do(http.MethodGet, "/api/takes/"+s.rec.Takes[0].ID+"/download", nil)
+	r.want(w, http.StatusInternalServerError)
+	// Nothing of the half-written file, and not as a download.
+	if body := w.Body.String(); strings.Contains(body, "TAGGED") || strings.Contains(body, "frame") {
+		t.Errorf("body %q", body)
+	}
+	if w.Header().Get("Content-Disposition") != "" {
+		t.Error("an error sent as an attachment")
+	}
+}
+
+func TestStatus(t *testing.T) {
+	r := newRig(t)
+	r.rec.status = api.Status{Worker: api.WorkerBusy, Model: "flash", Waiting: 2}
+	w := r.do(http.MethodGet, "/api/status", nil)
+	r.want(w, http.StatusOK)
+	if got := decode[api.Status](t, w); got != r.rec.status {
+		t.Fatalf("status %+v, want %+v", got, r.rec.status)
 	}
 }

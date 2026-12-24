@@ -1,0 +1,146 @@
+// Package render records songs: a queue that hands each recording to the worker on the Mac, follows its takes and
+// fetches their audio. Nothing is rendered here.
+package render
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+
+	"github.com/trick77/jamsession/backend/internal/workerapi"
+)
+
+// maxJSON bounds a JSON answer of the worker; a take with its plan is a few hundred bytes.
+const maxJSON = 1 << 20
+
+// StatusError is an answer of the worker with a status of 400 and above.
+type StatusError struct {
+	Code int
+	// Message is the worker's reason, empty when it sent none.
+	Message string
+}
+
+func (e *StatusError) Error() string {
+	if e.Message == "" {
+		return fmt.Sprintf("worker: status %d", e.Code)
+	}
+	return fmt.Sprintf("worker: status %d: %s", e.Code, e.Message)
+}
+
+// refused reports whether err is the worker saying no for good: a request it will never accept, a take it does
+// not know. Everything else (503, any other server error, no answer at all) may pass: the Mac sleeps, the music
+// service restarts.
+func refused(err error) bool {
+	var se *StatusError
+	if !errors.As(err, &se) {
+		return false
+	}
+	return se.Code >= 400 && se.Code < 500 && se.Code != http.StatusRequestTimeout && se.Code != http.StatusTooManyRequests
+}
+
+// Client calls the worker over HTTP.
+type Client struct {
+	base string
+	http *http.Client
+}
+
+// NewClient returns a client for the worker at baseURL ("http://mac.lan:8090"). hc nil means a client of its own.
+// The client must carry no Timeout: it would cap the audio download. Every call is bounded by its context instead.
+func NewClient(baseURL string, hc *http.Client) (*Client, error) {
+	u, err := url.Parse(baseURL)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return nil, fmt.Errorf("worker url %q: want http://host:port", baseURL)
+	}
+	if hc == nil {
+		hc = &http.Client{}
+	}
+	return &Client{base: strings.TrimRight(baseURL, "/"), http: hc}, nil
+}
+
+// do sends the request and returns the response of a status below 400; the caller closes its body.
+func (c *Client) do(ctx context.Context, method, path string, body any) (*http.Response, error) {
+	var rd io.Reader
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			return nil, err
+		}
+		rd = bytes.NewReader(b)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.base+path, rd)
+	if err != nil {
+		return nil, err
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	res, err := c.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	if res.StatusCode >= 400 {
+		defer func() { _ = res.Body.Close() }()
+		var e workerapi.Error
+		// A body that is no Error (a proxy's page) leaves the message empty; the status says enough.
+		_ = json.NewDecoder(io.LimitReader(res.Body, maxJSON)).Decode(&e)
+		return nil, &StatusError{Code: res.StatusCode, Message: e.Error}
+	}
+	return res, nil
+}
+
+func (c *Client) json(ctx context.Context, method, path string, body, dst any) error {
+	res, err := c.do(ctx, method, path, body)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = res.Body.Close() }()
+	if err := json.NewDecoder(io.LimitReader(res.Body, maxJSON)).Decode(dst); err != nil {
+		return fmt.Errorf("worker: %s %s: %w", method, path, err)
+	}
+	return nil
+}
+
+// Info asks who answers and whether it can record.
+func (c *Client) Info(ctx context.Context) (workerapi.Info, error) {
+	var info workerapi.Info
+	err := c.json(ctx, http.MethodGet, workerapi.PathInfo, nil, &info)
+	return info, err
+}
+
+// Record starts the takes of one request and returns them in order.
+func (c *Client) Record(ctx context.Context, req workerapi.RecordRequest) ([]workerapi.Take, error) {
+	var res workerapi.RecordResponse
+	err := c.json(ctx, http.MethodPost, workerapi.PathTakes, req, &res)
+	return res.Takes, err
+}
+
+// Take asks how far a take is.
+func (c *Client) Take(ctx context.Context, id string) (workerapi.Take, error) {
+	var t workerapi.Take
+	err := c.json(ctx, http.MethodGet, workerapi.TakePath(url.PathEscape(id)), nil, &t)
+	return t, err
+}
+
+// Stop ends a take.
+func (c *Client) Stop(ctx context.Context, id string) (workerapi.Take, error) {
+	var t workerapi.Take
+	err := c.json(ctx, http.MethodPost, workerapi.StopPath(url.PathEscape(id)), nil, &t)
+	return t, err
+}
+
+// Audio copies a finished take's MP3 to dst.
+func (c *Client) Audio(ctx context.Context, id string, dst io.Writer) error {
+	res, err := c.do(ctx, http.MethodGet, workerapi.AudioPath(url.PathEscape(id)), nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = res.Body.Close() }()
+	_, err = io.Copy(dst, res.Body)
+	return err
+}
