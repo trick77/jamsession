@@ -38,7 +38,7 @@ func TestSongs(t *testing.T) {
 		t.Fatalf("empty: %d %q, want 200 []", w.Code, w.Body.String())
 	}
 
-	want, err := st.AddSong(t.Context(), "Nachtzug nach Chur")
+	want, err := st.CreateSong(t.Context(), "Nachtzug")
 	if err != nil {
 		t.Fatal(err)
 	}

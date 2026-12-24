@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"embed"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -20,6 +21,9 @@ import (
 
 //go:embed migrations/*.sql
 var migrations embed.FS
+
+// ErrNotFound is returned when the row asked for does not exist, or does not belong to the song named with it.
+var ErrNotFound = errors.New("store: not found")
 
 // Store is the database.
 type Store struct {
@@ -63,33 +67,85 @@ func newID() string {
 	return hex.EncodeToString(b)
 }
 
-// AddSong stores a new song.
-func (s *Store) AddSong(ctx context.Context, title string) (Song, error) {
-	song := Song{ID: newID(), Title: title, CreatedAt: s.now().Truncate(time.Millisecond).UTC()}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO songs (id, title, created_at) VALUES (?, ?, ?)`,
-		song.ID, song.Title, song.CreatedAt.UnixMilli())
-	if err != nil {
-		return Song{}, err
+// stamp is now, as stored: UTC, whole milliseconds.
+func (s *Store) stamp() time.Time { return s.now().Truncate(time.Millisecond).UTC() }
+
+// fromMillis reads a stored time; 0 is the zero time.
+func fromMillis(ms int64) time.Time {
+	if ms == 0 {
+		return time.Time{}
 	}
-	return song, nil
+	return time.UnixMilli(ms).UTC()
 }
 
-// Songs lists every song, newest first.
-func (s *Store) Songs(ctx context.Context) ([]Song, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, title, created_at FROM songs ORDER BY created_at DESC, id`)
+// querier is what *sql.DB and *sql.Tx share.
+type querier interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+// tx runs fn in a transaction.
+func (s *Store) tx(ctx context.Context, fn func(tx *sql.Tx) error) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	if err := fn(tx); err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	return tx.Commit()
+}
+
+// touch marks the song as changed now; ErrNotFound when it does not exist.
+func (s *Store) touch(ctx context.Context, q querier, songID string) error {
+	res, err := q.ExecContext(ctx, `UPDATE songs SET updated_at = ? WHERE id = ?`, s.stamp().UnixMilli(), songID)
+	if err != nil {
+		return err
+	}
+	return affected(res)
+}
+
+// affected is ErrNotFound when the statement changed no row.
+func affected(res sql.Result) error {
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// collect reads every row of a query with scan.
+func collect[T any](ctx context.Context, q querier, scan func(*sql.Rows) (T, error), query string, args ...any) ([]T, error) {
+	rows, err := q.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
-	songs := []Song{}
+	out := []T{}
 	for rows.Next() {
-		var song Song
-		var ms int64
-		if err := rows.Scan(&song.ID, &song.Title, &ms); err != nil {
+		v, err := scan(rows)
+		if err != nil {
 			return nil, err
 		}
-		song.CreatedAt = time.UnixMilli(ms).UTC()
-		songs = append(songs, song)
+		out = append(out, v)
 	}
-	return songs, rows.Err()
+	return out, rows.Err()
+}
+
+// one is the first row of a query, or ErrNotFound.
+func one[T any](ctx context.Context, q querier, scan func(*sql.Rows) (T, error), query string, args ...any) (T, error) {
+	all, err := collect(ctx, q, scan, query, args...)
+	if err != nil || len(all) == 0 {
+		var zero T
+		if err == nil {
+			err = ErrNotFound
+		}
+		return zero, err
+	}
+	return all[0], nil
 }

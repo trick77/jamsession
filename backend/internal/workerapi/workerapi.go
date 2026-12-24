@@ -1,0 +1,114 @@
+// Package workerapi is the contract between the app and the worker on the Mac: plain HTTP and JSON in the LAN, the
+// app calls, the worker answers. The worker holds no state of its own; a take's id is the music service's.
+//
+//	GET  /v1/info                  → Info
+//	POST /v1/takes                 RecordRequest → RecordResponse
+//	GET  /v1/takes/{id}            → Take
+//	POST /v1/takes/{id}/stop       → Take
+//	GET  /v1/takes/{id}/audio.mp3  → the finished take as MP3, 320 kbit/s
+//
+// An error is a status of 400 and above with an Error body. 503 means the music service is not ready or not
+// running: the app keeps the job and asks again.
+package workerapi
+
+// Routes.
+const (
+	PathInfo  = "/v1/info"
+	PathTakes = "/v1/takes"
+)
+
+// TakePath is the route of one take.
+func TakePath(id string) string { return PathTakes + "/" + id }
+
+// StopPath is the route that stops a take.
+func StopPath(id string) string { return TakePath(id) + "/stop" }
+
+// AudioPath is the route of a take's MP3.
+func AudioPath(id string) string { return TakePath(id) + "/audio.mp3" }
+
+// Error is the body of a failed request.
+type Error struct {
+	Error string `json:"error"`
+}
+
+// Info says who answers and whether it can record.
+type Info struct {
+	// Name is the worker's host name, Version its build.
+	Name    string `json:"name"`
+	Version string `json:"version"`
+	// Ready is false while the music service is down or still loads its model.
+	Ready bool `json:"ready"`
+	// Busy is true while a take is being recorded, by this app or anything else on the Mac.
+	Busy bool `json:"busy"`
+	// Model is the music model the service has loaded ("yue2", "flash").
+	Model string `json:"model"`
+}
+
+// RecordRequest asks for Count takes of one song. Zero values leave a field to the music model.
+type RecordRequest struct {
+	// Caption says how the song sounds; required.
+	Caption string `json:"caption"`
+	// Lyrics with section tags; empty for an instrumental.
+	Lyrics string `json:"lyrics"`
+	// Seconds is the wanted length.
+	Seconds int `json:"seconds,omitempty"`
+	BPM     int `json:"bpm,omitempty"`
+	// Keyscale as the music service spells it ("A minor", "B♭ major").
+	Keyscale string `json:"keyscale,omitempty"`
+	// Beats per bar.
+	Beats int `json:"beats,omitempty"`
+	// Language of the vocals as a code ("de").
+	Language string `json:"language,omitempty"`
+	// Seed of the first take, the next ones count up from it; 0 draws one.
+	Seed int64 `json:"seed,omitempty"`
+	// Count is the number of takes, 1 to 8; 0 means 1.
+	Count int `json:"count,omitempty"`
+}
+
+// RecordResponse lists the takes a request started, in order.
+type RecordResponse struct {
+	Takes []Take `json:"takes"`
+}
+
+// Take statuses.
+const (
+	StatusQueued  = "queued"
+	StatusRunning = "running"
+	StatusDone    = "done"
+	StatusFailed  = "failed"
+	// StatusStopped is a take ended on request; what was recorded is kept.
+	StatusStopped = "stopped"
+)
+
+// Stages of a running take.
+const (
+	StagePlan   = "plan"
+	StageMusic  = "music"
+	StagePolish = "polish"
+)
+
+// Take is one take as the worker sees it.
+type Take struct {
+	ID     string `json:"id"`
+	Status string `json:"status"`
+	Seed   int64  `json:"seed"`
+	// Stage and Fraction (0 to 1) say how far a running take is; Fraction is 0 where the stage cannot count.
+	Stage    string  `json:"stage,omitempty"`
+	Fraction float64 `json:"fraction,omitempty"`
+	// Plan is what the music model decided, once it has.
+	Plan *Plan `json:"plan,omitempty"`
+	// Seconds is the length of the audio so far.
+	Seconds float64 `json:"seconds,omitempty"`
+	// Error says why a take failed.
+	Error string `json:"error,omitempty"`
+}
+
+// Plan is the music model's plan for a take.
+type Plan struct {
+	BPM      int     `json:"bpm"`
+	Keyscale string  `json:"keyscale"`
+	Beats    int     `json:"beats"`
+	Seconds  float64 `json:"seconds"`
+	Language string  `json:"language"`
+	Caption  string  `json:"caption"`
+}
