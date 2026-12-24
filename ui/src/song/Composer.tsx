@@ -1,0 +1,97 @@
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import type { Mark } from "../api";
+import { copy } from "../copy";
+
+// Where the user says what should happen: a sentence, the markers it is about, and up to three things to tap
+// instead of typing.
+export function Composer(props: {
+  marks: Mark[];
+  suggestions: string[];
+  onUnmark(mark: Mark): void;
+  onSend(text: string): void;
+}) {
+  const [text, setText] = useState("");
+  const input = useRef<HTMLTextAreaElement>(null);
+
+  const submit = () => {
+    const said = text.trim();
+    if (!said && props.marks.length === 0) return;
+    // A marker alone is a request too.
+    props.onSend(said || copy.composer.markOnly);
+    setText("");
+    if (input.current) input.current.style.height = "";
+  };
+
+  // A marker is pointed at, then spoken about: the cursor goes where the sentence will be typed.
+  const marked = props.marks.length;
+  useEffect(() => {
+    if (marked > 0) input.current?.focus();
+  }, [marked]);
+
+  const onKeyDown = (e: KeyboardEvent) => {
+    if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing) return;
+    e.preventDefault();
+    submit();
+  };
+
+  return (
+    <>
+      {props.suggestions.length > 0 && (
+        <div
+          className="says"
+          role="group"
+          aria-label={copy.composer.suggestions}
+        >
+          {props.suggestions.slice(0, 3).map((suggestion) => (
+            <button
+              key={suggestion}
+              type="button"
+              onClick={() => props.onSend(suggestion)}
+            >
+              {suggestion}
+            </button>
+          ))}
+        </div>
+      )}
+      <div className="box">
+        {props.marks.length > 0 && (
+          <div className="marks">
+            {props.marks.map((mark) => (
+              <button
+                key={mark.label}
+                type="button"
+                aria-label={copy.composer.unmark(mark.label)}
+                onClick={() => props.onUnmark(mark)}
+              >
+                {mark.label}
+              </button>
+            ))}
+          </div>
+        )}
+        <textarea
+          ref={input}
+          rows={1}
+          placeholder={copy.composer.placeholder}
+          aria-label={copy.composer.label}
+          value={text}
+          onChange={(e) => {
+            setText(e.target.value);
+            // Grows with what is typed, up to the stylesheet's limit.
+            e.target.style.height = "auto";
+            e.target.style.height = `${e.target.scrollHeight}px`;
+          }}
+          onKeyDown={onKeyDown}
+        />
+        <button
+          type="button"
+          className="send"
+          aria-label={copy.composer.send}
+          disabled={!text.trim() && props.marks.length === 0}
+          onClick={submit}
+        >
+          ↑
+        </button>
+      </div>
+    </>
+  );
+}
