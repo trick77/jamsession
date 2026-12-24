@@ -128,7 +128,12 @@ const (
 )
 
 // Item is one entry of a song's thread: something said, or a card. Ref names the row a card shows (lyrics, style,
-// recording); Data is JSON a kind defines (the names offered, the markers a message carries, a note's fix).
+// recording). Data is JSON by kind, or empty:
+//
+//	user       {"marks": [api.Mark]}
+//	assistant  {"suggestions": ["...", ...]}   at most three next things to say
+//	names      {"what": "title" | "artist", "names": ["...", ...]}
+//	note       {"fix": "..."}                  the message to send when the user accepts the proposed fix
 //
 // Table: items
 type Item struct {

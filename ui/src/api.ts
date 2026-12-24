@@ -78,7 +78,8 @@ export type ItemKind =
   "user" | "assistant" | "names" | "lyrics" | "style" | "recording" | "note";
 
 // One entry of a thread. For "lyrics", "style" and "recording" ref names the row to show. data is JSON text:
-// "user" → {marks: Mark[]} or empty; "names" → {what: "title" | "artist", names: string[]};
+// "user" → {marks: Mark[]} or empty; "assistant" → {suggestions: string[]} (at most three next things to say) or
+// empty; "names" → {what: "title" | "artist", names: string[]};
 // "note" → {fix: string} (a message to send when the user accepts the proposed fix) or empty.
 export type Item = {
   id: string;

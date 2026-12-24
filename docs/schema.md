@@ -37,7 +37,7 @@ Foreign keys:
 
 Go types:
 
-- `store.Item` (internal/store): Item is one entry of a song's thread: something said, or a card. Ref names the row a card shows (lyrics, style, recording); Data is JSON a kind defines (the names offered, the markers a message carries, a note's fix).
+- `store.Item` (internal/store): Item is one entry of a song's thread: something said, or a card. Ref names the row a card shows (lyrics, style, recording). Data is JSON by kind, or empty:
 
 | Column | Type | Null | Default | PK |
 | --- | --- | --- | --- | --- |

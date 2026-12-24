@@ -218,6 +218,9 @@ func TestRecordings(t *testing.T) {
 	if n := must[int](t)(s.QueuedBefore(ctx, third.ID)); n != 2 {
 		t.Errorf("QueuedBefore the third: %d, want 2", n)
 	}
+	if n := must[int](t)(s.OpenRecordings(ctx)); n != 3 {
+		t.Errorf("OpenRecordings: %d, want 3", n)
+	}
 
 	got, ok, err := s.ClaimRecording(ctx)
 	if err != nil || !ok || got.ID != first.ID || got.Status != RecordingRunning || len(got.Takes) != 2 || got.Takes[0].Seed != 7 {
