@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- The Mac worker as a login agent: starts at login, restarts if it dies. Every setting has a default; to change
+     one, put KEY=VALUE lines into ~/.config/jamsession-worker/env (see env.example), read by the wrapper below.
+     install.sh replaces @HOME@. -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.trick77.jamsession-worker</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/bin/sh</string>
+		<string>-c</string>
+		<string>f="@HOME@/.config/jamsession-worker/env"; if [ -f "$f" ]; then set -a; . "$f"; set +a; fi; exec "@HOME@/.local/bin/jamsession-worker"</string>
+	</array>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<!-- ffmpeg (Homebrew) and caffeinate must be on PATH. -->
+		<key>PATH</key>
+		<string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+	</dict>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>StandardErrorPath</key>
+	<string>@HOME@/Library/Logs/jamsession-worker.log</string>
+	<key>StandardOutPath</key>
+	<string>@HOME@/Library/Logs/jamsession-worker.log</string>
+</dict>
+</plist>
