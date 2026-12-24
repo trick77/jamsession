@@ -22,3 +22,17 @@ hooks:
 lint:
 	$(SHIP_CMD) lint
 # ship:end
+
+.PHONY: worker worker-install
+
+# The Mac worker: a native darwin binary (not an image; ship releases only the Pi image).
+VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
+
+worker:
+	cd backend && CGO_ENABLED=0 go build -trimpath \
+		-ldflags="-s -w -X github.com/trick77/ship/kit/version.Version=$(VERSION)" \
+		-o ../bin/jamsession-worker ./cmd/worker
+
+# Installs the binary and the launchd agent (~/Library/LaunchAgents/com.trick77.jamsession-worker.plist).
+worker-install: worker
+	deploy/worker/install.sh bin/jamsession-worker
