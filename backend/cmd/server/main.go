@@ -5,8 +5,10 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"fmt"
 	"log/slog"
 	"os"
+	"sync"
 	"time"
 	_ "time/tzdata" // the distroless image ships no zoneinfo; TZ from .env must load anyway
 
@@ -15,9 +17,15 @@ import (
 	"github.com/trick77/ship/kit/logging"
 	"github.com/trick77/ship/kit/run"
 	"github.com/trick77/ship/kit/version"
+	"github.com/trick77/toolkit/llmwire"
 
 	"github.com/trick77/jamsession/backend/internal/app"
+	"github.com/trick77/jamsession/backend/internal/chat"
+	"github.com/trick77/jamsession/backend/internal/events"
+	"github.com/trick77/jamsession/backend/internal/render"
 	"github.com/trick77/jamsession/backend/internal/store"
+	"github.com/trick77/jamsession/backend/internal/studio"
+	"github.com/trick77/jamsession/backend/internal/tags"
 	"github.com/trick77/jamsession/backend/web"
 )
 
@@ -53,6 +61,9 @@ func serve() error {
 	e := env.New(os.Getenv)
 	level := e.String("BACKEND_LOG_LEVEL", "info")
 	dataDir := e.String("BACKEND_DATA_DIR", "/data")
+	workerURL := e.String("BACKEND_WORKER_URL", "")
+	chatModel := e.String("BACKEND_CHAT_MODEL", "glm-5.3-flash")
+	writeModel := e.String("BACKEND_WRITE_MODEL", "claude-fable-5-2")
 	if err := e.Err(); err != nil {
 		return err
 	}
@@ -72,7 +83,46 @@ func serve() error {
 	if err != nil {
 		return err
 	}
-	a := &app.App{Store: st, Log: log}
+	worker, err := render.NewClient(workerURL, nil)
+	if err != nil {
+		return fmt.Errorf("BACKEND_WORKER_URL: %w", err)
+	}
+	// One client per model: each resolves its own provider and that provider's key from the environment.
+	chatLLM, err := llmwire.FromEnv(chatModel, llmwire.Config{})
+	if err != nil {
+		return fmt.Errorf("BACKEND_CHAT_MODEL: %w", err)
+	}
+	writeLLM, err := llmwire.FromEnv(writeModel, llmwire.Config{})
+	if err != nil {
+		return fmt.Errorf("BACKEND_WRITE_MODEL: %w", err)
+	}
+
+	hub := events.New()
+	queue := render.New(st, worker, hub, dataDir, log, render.Options{})
+	talker := chat.New(chat.Config{
+		Store:    st,
+		Studio:   studio.New(writeLLM, writeModel, st, log),
+		Recorder: queue,
+		Notifier: hub,
+		LLM:      chatLLM,
+		Model:    chatModel,
+		Log:      log,
+	})
+	// The queue and the answers being written outlive the HTTP server by a moment and must be over before the
+	// store closes (the deferred Close above runs last).
+	var bg sync.WaitGroup
+	bg.Go(func() { _ = queue.Run(ctx) })
+	defer func() {
+		sctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := talker.Shutdown(sctx); err != nil {
+			log.Warn("answers cut short at shutdown", logging.Err(err))
+		}
+		stop() // the queue ends with ctx; after a failed start nothing else has ended it
+		bg.Wait()
+	}()
+
+	a := &app.App{Store: st, Talker: talker, Recorder: queue, Events: hub, DataDir: dataDir, Tag: tags.Write, Log: log}
 	// In request order. CrossOrigin matters more than usual here: there is no sign-in, so a write route would
 	// otherwise take a form post from any page a LAN user has open.
 	srv := httpx.NewServer(addr, httpx.Chain(a.Handler(static),
@@ -81,6 +131,8 @@ func serve() error {
 		httpx.Recover(log),
 		httpx.CrossOrigin,
 	))
+	// Open event streams never end by themselves and would hold the drain to its timeout.
+	srv.RegisterOnShutdown(hub.Close)
 
 	log.Info("listening", "addr", addr, "version", version.String(), "data", dataDir)
 	err = httpx.Serve(ctx, srv, 10*time.Second)

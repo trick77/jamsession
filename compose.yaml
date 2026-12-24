@@ -46,9 +46,14 @@ services:
     environment:
       TZ: ${TIMEZONE}
       BACKEND_LOG_LEVEL: ${BACKEND_LOG_LEVEL:-info}
+      BACKEND_WORKER_URL: ${BACKEND_WORKER_URL:?set it in .env, the worker on the Mac}
+      BACKEND_CHAT_MODEL: ${BACKEND_CHAT_MODEL:-glm-5.3-flash}
+      BACKEND_WRITE_MODEL: ${BACKEND_WRITE_MODEL:-claude-fable-5-2}
+      LLMWIRE_ZAI_API_KEY: ${LLMWIRE_ZAI_API_KEY:?set it in .env}
+      LLMWIRE_ANTHROPIC_API_KEY: ${LLMWIRE_ANTHROPIC_API_KEY:?set it in .env}
     # No "ports:" on purpose: only Caddy reaches it, and Caddy lets in the LAN alone. There is no sign-in.
     volumes:
-      # app.db
+      # app.db and the recordings (audio/)
       - ./data:/data
     labels:
       ship.deploy: "true"
