@@ -620,7 +620,7 @@ func TestFirstTurn(t *testing.T) {
 // "Only text and style for now": the first draft starts nothing by itself when the person said so.
 func TestFirstTurn_nothingStartedWhenAskedNotTo(t *testing.T) {
 	e := newFullEnv(t, script(
-		does(call(toolWriteSong, `{"idea":"ein Lied übers Heimkommen","no_recording":true,"no_cover":true}`)),
+		does(call(toolWriteSong, `{"idea":"ein Lied übers Heimkommen","no_recording":true}`)),
 		says("Text und Stil sind da."),
 	))
 	s := e.song()
@@ -637,7 +637,7 @@ func TestFirstTurn_nothingStartedWhenAskedNotTo(t *testing.T) {
 		t.Errorf("covers %+v, want none", got)
 	}
 	res := toolResults(e.llm.requests()[1])
-	if len(res) != 1 || !strings.Contains(res[0], "No recording was started") || !strings.Contains(res[0], "No cover was started") {
+	if len(res) != 1 || !strings.Contains(res[0], "No recording was started") || strings.Contains(res[0], "cover") {
 		t.Errorf("function result %q", res)
 	}
 }

@@ -1,7 +1,6 @@
 package chat
 
 import (
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -57,10 +56,11 @@ func (e *env) artist(songID string) store.Artist {
 	return a
 }
 
-func TestFirstDraftStartsACover(t *testing.T) {
-	t.Run("alongside the recording", func(t *testing.T) {
+// The cover belongs to finishing: the first draft records and paints nothing.
+func TestFirstDraftStartsNoCover(t *testing.T) {
+	t.Run("only the recording", func(t *testing.T) {
 		e := newFullEnv(t, script(
-			does(call(toolWriteSong, `{"idea":"Heimkommen"}`), call(toolMakeCover, `{}`)),
+			does(call(toolWriteSong, `{"idea":"Heimkommen"}`)),
 			says("Ich habe Text und Stil geschrieben und nehme drei Varianten auf."),
 		))
 		s := e.song()
@@ -71,18 +71,8 @@ func TestFirstDraftStartsACover(t *testing.T) {
 		if got, want := kinds(th), "user names lyrics style assistant"; got != want {
 			t.Fatalf("thread %q, want %q", got, want)
 		}
-		got := e.paint.paintings()
-		if len(got) != 1 || got[0].songID != s.ID || got[0].req.Lettering != "Komm heim" || got[0].req.BaseID != "" ||
-			got[0].req.Summary != "Ein Bus im Regen." || got[0].req.Prompt == "" {
-			t.Fatalf("paintings %+v, want exactly one new picture that spells the title", got)
-		}
-		briefs := e.studio.coverBriefs()
-		if len(briefs) != 1 {
-			t.Fatalf("cover briefs %d, want 1", len(briefs))
-		}
-		if b := briefs[0]; b.SongID != s.ID || b.Title != "Komm heim" || b.Artist != "Die Pendler" || b.Lyrics != theDraft.Lyrics ||
-			b.StyleSummary != theDraft.Style.Summary || b.ArtistLook != a.Look || !b.Lettering || b.Base != nil || b.Instruction != "" {
-			t.Errorf("cover brief %+v", b)
+		if got, briefs := e.paint.paintings(), e.studio.coverBriefs(); len(got) != 0 || len(briefs) != 0 {
+			t.Fatalf("paintings %+v, briefs %+v, want none", got, briefs)
 		}
 		if len(e.rec.recordings()) != 1 {
 			t.Errorf("recordings %d, want the first one", len(e.rec.recordings()))
@@ -96,43 +86,39 @@ func TestFirstDraftStartsACover(t *testing.T) {
 			t.Errorf("the model is not shown the artist's profile:\n%s", msg)
 		}
 		res := toolResults(reqs[1])
-		if len(res) != 2 || !strings.Contains(res[0], "A cover is being made alongside.") || !strings.Contains(res[1], "already started in this turn") {
+		if len(res) != 1 || strings.Contains(res[0], "cover") || !strings.Contains(res[0], "first recording has started") {
 			t.Errorf("results %q", res)
 		}
 	})
 
-	t.Run("also when the model did not act", func(t *testing.T) {
+	t.Run("nor when the model did not act", func(t *testing.T) {
 		e := newFullEnv(t, script(says("Worum soll es gehen?")))
 		s := e.song()
 		e.say(s.ID, "Etwas mit Regen")
 		e.answered(s.ID, store.ItemAssistant, 1)
-		if got := e.paint.paintings(); len(got) != 1 || got[0].req.Lettering != "Komm heim" {
+		if got := e.paint.paintings(); len(got) != 0 {
 			t.Errorf("paintings %+v", got)
 		}
 	})
 
-	for name, breakIt := range map[string]func(e *env){
-		"the painter fails": func(e *env) { e.paint.err = errors.New("no credit") },
-		"the brief fails":   func(e *env) { e.studio.coverErr = errors.New("upstream down") },
-	} {
-		t.Run(name, func(t *testing.T) {
-			e := newFullEnv(t, script(does(call(toolWriteSong, `{"idea":"Heimkommen"}`)), says("Der Song ist geschrieben.")))
-			breakIt(e)
-			s := e.song()
-			e.say(s.ID, "Ein Lied übers Heimkommen")
-			// A cover that cannot be started is no failed turn: the song is written and being recorded.
-			th := e.answered(s.ID, store.ItemAssistant, 1)
-			if got, want := kinds(th), "user names lyrics style assistant"; got != want {
-				t.Fatalf("thread %q, want %q", got, want)
-			}
-			if res := toolResults(e.llm.requests()[1]); strings.Contains(res[0], "cover") || !strings.Contains(res[0], "first recording has started") {
-				t.Errorf("result %q", res)
-			}
-			if len(e.rec.recordings()) != 1 {
-				t.Errorf("recordings %d", len(e.rec.recordings()))
-			}
-		})
-	}
+	// Asked for in the same answer, a cover is made: the first draft has not used up the turn's one picture.
+	t.Run("a cover asked for with the draft", func(t *testing.T) {
+		e := newFullEnv(t, script(
+			does(call(toolWriteSong, `{"idea":"Heimkommen"}`), call(toolMakeCover, `{}`)),
+			says("Song und Cover entstehen."),
+		))
+		s := e.song()
+		a := e.artist(s.ID)
+		e.say(s.ID, "Ein Lied übers Heimkommen, gleich mit Cover")
+		e.answered(s.ID, store.ItemAssistant, 1)
+		got := e.paint.paintings()
+		if len(got) != 1 || got[0].songID != s.ID || got[0].req.Lettering != "Komm heim" || got[0].req.BaseID != "" {
+			t.Fatalf("paintings %+v, want one new picture that spells the title", got)
+		}
+		if briefs := e.studio.coverBriefs(); len(briefs) != 1 || briefs[0].Title != "Komm heim" || briefs[0].ArtistLook != a.Look {
+			t.Errorf("cover briefs %+v", briefs)
+		}
+	})
 
 	t.Run("not for a second song in a written one", func(t *testing.T) {
 		e := newFullEnv(t, script(does(call(toolWriteSong, `{"idea":"etwas anderes"}`)), says("Die neue Fassung liegt bereit.")))

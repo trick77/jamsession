@@ -66,8 +66,7 @@ var tools = []llmwire.Tool{
 	{
 		Name: toolWriteSong,
 		Description: "Write a whole new song from an idea: title ideas, the text and the style. For a song that " +
-			"has nothing yet it also sets the title, makes text and style count, and starts the first recording " +
-			"and a cover.",
+			"has nothing yet it also sets the title, makes text and style count, and starts the first recording.",
 		Parameters: object([]string{"idea"}, map[string]any{
 			"idea":  str("What the song should be, with every detail the person gave: subject, mood, genre, language, voice."),
 			"sheet": str(sheetParam),
@@ -76,7 +75,6 @@ var tools = []llmwire.Tool{
 				`never the artist the song goes under. Not together with sheet.`),
 			"like_is_song": boolean("True when the person names one particular song as the model."),
 			"no_recording": boolean(`True only when the person said not to record yet ("noch nicht aufnehmen").`),
-			"no_cover":     boolean(`True only when the person said they want no cover (yet).`),
 		}),
 	},
 	{
@@ -111,8 +109,8 @@ var tools = []llmwire.Tool{
 	},
 	{
 		Name: toolMakeCover,
-		Description: "Paint a new cover from the song's text. Its card shows the progress. The first cover is " +
-			"made by itself; this is for another one.",
+		Description: "Paint a cover from the song's text. Its card shows the progress. A song has none until it " +
+			"is finished, or the person asks for one.",
 		Parameters: object(nil, map[string]any{
 			"instruction": str(`The person's wish for the picture, if they gave one ("gemalt, viel Blau").`),
 			"with_title":  boolean("Whether the title is lettered into the picture; true unless the person wants no writing."),
@@ -333,9 +331,8 @@ type writeSongArgs struct {
 	Sheet      string `json:"sheet"`
 	Like       string `json:"like"`
 	LikeIsSong bool   `json:"like_is_song"`
-	// What the first draft starts by itself, unless the person said not to.
+	// The first draft starts a recording by itself, unless the person said not to.
 	NoRecording bool `json:"no_recording"`
-	NoCover     bool `json:"no_cover"`
 }
 
 type changeArgs struct {
@@ -491,26 +488,6 @@ func (t *turn) writeSong(a writeSongArgs) (string, error) {
 		}
 		t.recorded = true
 		told = append(told, "The first recording has started, in three variants; it takes a few minutes.")
-	}
-	// The cover is made alongside, unasked. The song is written and being recorded by now, so a cover that cannot
-	// be started is no reason to call the turn failed: the person can ask for one later.
-	if a.NoCover {
-		told = append(told, "No cover was started, as asked.")
-	} else if len(th.Covers) == 0 && t.c.paint != nil && !t.painted {
-		req, err := t.c.studio.CoverBrief(t.ctx, studio.CoverBriefRequest{
-			SongID: t.songID, Title: title, Artist: th.Song.Artist, Lyrics: d.Lyrics, StyleSummary: d.Style.Summary,
-			ArtistLook: artist.Look, Lettering: true, Exclusions: exclusionTexts(th),
-		})
-		if err == nil {
-			_, err = t.c.paint.Paint(t.ctx, t.songID, req)
-		}
-		if err != nil {
-			t.c.log.WarnContext(t.ctx, "chat: the first cover was not started", "song", t.songID, "err", err)
-		} else {
-			t.painted = true
-			t.changed()
-			told = append(told, "A cover is being made alongside.")
-		}
 	}
 	return strings.Join(told, " "), nil
 }
