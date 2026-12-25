@@ -238,6 +238,7 @@ func newRig(t *testing.T) *rig {
 	t.Cleanup(r.hub.Close)
 	static := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "shell") })
 	r.app = &App{Store: st, Talker: r.talker, Recorder: r.rec, Painter: r.painter, Artists: r.artists, Events: r.hub,
+		Ideas:   &fakeIdeas{},
 		DataDir: dataDir, Tag: r.tagger.write, Log: slog.New(slog.DiscardHandler)}
 	r.h = r.app.Handler(static)
 	return r

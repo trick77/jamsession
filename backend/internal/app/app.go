@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -82,7 +83,9 @@ type App struct {
 	Painter api.Painter
 	// Artists rewrites profiles; nil where no writing model is set up: a change is then refused.
 	Artists api.Artists
-	Events  Events
+	// Ideas suggests what a new song could be about, for the start page.
+	Ideas  api.Ideas
+	Events Events
 	// DataDir is the directory the stored file names (audio, covers) are relative to.
 	DataDir string
 	// Tag writes the tag of a downloaded take.
@@ -113,6 +116,7 @@ func (a *App) Handler(static http.Handler) http.Handler {
 	mux.HandleFunc("GET /api/sheets", a.sheets)
 	mux.HandleFunc("POST /api/sheets/{id}/save", a.saveSheet)
 	mux.HandleFunc("GET /api/status", a.status)
+	mux.HandleFunc("GET /api/ideas", a.ideas)
 	// An unknown API path, or a known one with another method, is JSON too, never the UI's shell.
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
 		httpx.WriteError(w, http.StatusNotFound, "not found")
@@ -539,4 +543,31 @@ func (a *App) download(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) status(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, a.Recorder.Status(r.Context()))
+}
+
+// ideas answers with the newest ideas at once, or with after={seq} once there are newer ones than that set.
+func (a *App) ideas(w http.ResponseWriter, r *http.Request) {
+	var set api.IdeaSet
+	var err error
+	if raw := r.URL.Query().Get("after"); raw != "" {
+		seq, perr := strconv.ParseInt(raw, 10, 64)
+		if perr != nil || seq < 0 {
+			httpx.WriteError(w, http.StatusBadRequest, "after is the seq of a set")
+			return
+		}
+		set, err = a.Ideas.After(r.Context(), seq)
+	} else {
+		set, err = a.Ideas.Current(r.Context())
+	}
+	if err != nil {
+		// The page that waited has gone: nobody reads an answer.
+		if r.Context().Err() != nil {
+			return
+		}
+		httpx.ServerError(w, r, err, "could not read the ideas")
+		return
+	}
+	// Never from a cache: the same address answers with newer ideas later.
+	w.Header().Set("Cache-Control", "no-store")
+	httpx.WriteJSON(w, http.StatusOK, set)
 }
