@@ -65,11 +65,41 @@ func (s *Server) settle(ids []string) {
 	if s.closed {
 		return // Close frees the lock
 	}
+	s.watchPending()
+	s.free()
+}
+
+// adopt takes the render lock for a take that is under way without this worker holding the lock for it: one started
+// before the worker restarted, which still uses the GPU. Without waiting: when another tool has taken the lock in the
+// meantime, the take stays unguarded and the next look at it tries again.
+func (s *Server) adopt(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return
+	}
+	if _, ok := s.pending[id]; ok {
+		return
+	}
+	if s.lock == nil {
+		f, err := flockFile(s.cfg.LockPath)
+		if err != nil {
+			s.log.Debug("render lock not taken for a take under way", "take", id, "err", err)
+			return
+		}
+		s.lock = f
+		s.log.Debug("render lock taken for a take under way", "take", id)
+	}
+	s.pending[id] = struct{}{}
+	s.watchPending()
+}
+
+// watchPending starts the watcher unless it runs or has nothing to watch. The caller holds mu.
+func (s *Server) watchPending() {
 	if len(s.pending) > 0 && !s.watching {
 		s.watching = true
 		s.wg.Go(s.watch)
 	}
-	s.free()
 }
 
 // free releases the lock once nothing needs it. The caller holds mu.

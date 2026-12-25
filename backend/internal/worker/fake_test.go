@@ -55,6 +55,27 @@ type fakeMusic struct {
 	stops       []string
 	flacGate    chan struct{} // when set, the export waits for it
 	flacCalls   int
+	// createGate, when set, holds every create until it closes; createEntered gets a value per create that waits.
+	createGate    chan struct{}
+	createEntered chan struct{}
+}
+
+// gateCreate makes the service answer a create only once the returned function is called. The test's end calls it
+// too, so a test that fails early does not leave a request hanging.
+func (f *fakeMusic) gateCreate() (open func()) {
+	gate := make(chan struct{})
+	f.mu.Lock()
+	f.createGate, f.createEntered = gate, make(chan struct{}, 16)
+	f.mu.Unlock()
+	open = sync.OnceFunc(func() { close(gate) })
+	f.t.Cleanup(open)
+	return open
+}
+
+func (f *fakeMusic) createdCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.created)
 }
 
 func newFakeMusic(t *testing.T) *fakeMusic {
@@ -128,6 +149,13 @@ func (f *fakeMusic) create(w http.ResponseWriter, r *http.Request) {
 	var body map[string]any
 	_ = json.NewDecoder(r.Body).Decode(&body)
 	f.created = append(f.created, body)
+	if gate := f.createGate; gate != nil {
+		// The service has the request and answers late. It does not give up when the caller does: its takes render.
+		f.mu.Unlock()
+		f.createEntered <- struct{}{}
+		<-gate
+		f.mu.Lock()
+	}
 	if f.createReply != nil {
 		status, v := f.createReply()
 		f.mu.Unlock()

@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/trick77/ship/kit/httpx"
 
@@ -73,38 +74,132 @@ func (s *Server) record(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusBadRequest, "seconds, bpm, beats and seed must not be negative")
 		return
 	}
-	if err := s.hold(); err != nil {
-		if errors.Is(err, errLocked) {
-			httpx.WriteError(w, http.StatusServiceUnavailable, "the Mac is busy with another render")
+	a, first := s.claim(req.Key)
+	if first {
+		a.out, a.err = s.start(r.Context(), req)
+		s.answer(req.Key, a)
+	} else {
+		s.log.Debug(msgWaits)
+		select {
+		case <-a.done:
+		case <-r.Context().Done():
 			return
 		}
-		httpx.ServerError(w, r, err, "render lock failed")
+	}
+	var he *holdError
+	switch {
+	case a.err == nil:
+		httpx.WriteJSON(w, http.StatusOK, a.out)
+	case errors.Is(a.err, errLocked):
+		httpx.WriteError(w, http.StatusServiceUnavailable, "the Mac is busy with another render")
+	case errors.As(a.err, &he):
+		httpx.ServerError(w, r, he.err, "render lock failed")
+	default:
+		s.fail(w, r, a.err)
+	}
+}
+
+// maxAnswers bounds the answers kept for repeated requests. The app repeats a request within minutes; by the time
+// this many others came after it, nobody asks for it any more.
+const maxAnswers = 256
+
+// createTimeout bounds the calls that start takes. They do not end with the request, so they need an end of their
+// own; the service answers within a second, and the client gives each call 30 s.
+const createTimeout = 2 * time.Minute
+
+// msgWaits is logged by a record request that found its key taken, before it waits for that answer.
+const msgWaits = "record request waits for the answer to its key"
+
+// answer is what a record request with a key got. done closes once out and err are set.
+type answer struct {
+	done chan struct{}
+	out  workerapi.RecordResponse
+	err  error
+}
+
+// holdError is a render lock that could not be taken for another reason than being held.
+type holdError struct{ err error }
+
+func (e *holdError) Error() string { return "render lock: " + e.err.Error() }
+func (e *holdError) Unwrap() error { return e.err }
+
+// claim returns the answer of the request named key and whether the caller is the one to produce it. Whoever comes
+// second, while the first is under way or after it, gets the first's answer and starts nothing. A request without
+// a key is always the first.
+func (s *Server) claim(key string) (a *answer, first bool) {
+	if key == "" {
+		return &answer{done: make(chan struct{})}, true
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if a := s.answers[key]; a != nil {
+		return a, false
+	}
+	a = &answer{done: make(chan struct{})}
+	s.answers[key] = a
+	return a, true
+}
+
+// answer publishes a, which the caller has filled. A failure is told to the requests already waiting and then
+// forgotten: nothing was started, the app's next try must reach the service again.
+func (s *Server) answer(key string, a *answer) {
+	defer close(a.done)
+	if key == "" {
 		return
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if a.err != nil {
+		delete(s.answers, key)
+		return
+	}
+	// Only answered requests are counted and dropped: one still under way has requests waiting on it.
+	s.answered = append(s.answered, key)
+	for len(s.answered) > maxAnswers {
+		delete(s.answers, s.answered[0])
+		s.answered = s.answered[1:]
+	}
+}
+
+// start takes the render lock and has the service start the takes of req.
+func (s *Server) start(ctx context.Context, req workerapi.RecordRequest) (workerapi.RecordResponse, error) {
+	if err := s.hold(); err != nil {
+		if errors.Is(err, errLocked) {
+			return workerapi.RecordResponse{}, err
+		}
+		return workerapi.RecordResponse{}, &holdError{err: err}
+	}
+	// Not the request's cancellation: once the service has the request its takes render, whether the app still
+	// listens or not. Giving up half-way would free the lock under them and lose their ids. Only the worker's own
+	// end stops the call.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), createTimeout)
+	defer cancel()
+	defer context.AfterFunc(s.ctx, cancel)()
+
 	in := newSong{
 		Caption: req.Caption, Lyrics: req.Lyrics, Duration: req.Seconds, BPM: req.BPM, Keyscale: req.Keyscale,
 		Timesignature: req.Beats, Language: req.Language, Seed: req.Seed, Batch: req.Count,
 	}
-	made, err := s.music.create(r.Context(), in)
+	made, err := s.music.create(ctx, in)
 	if wantsWords(err) {
-		made, err = s.music.create(r.Context(), inWords(in))
+		made, err = s.music.create(ctx, inWords(in))
 	}
 	if err != nil {
 		s.settle(nil)
-		s.fail(w, r, err)
-		return
+		return workerapi.RecordResponse{}, err
 	}
 	ids := made.Batch
 	if len(ids) == 0 {
 		ids = []string{made.ID}
 	}
-	out := workerapi.RecordResponse{Takes: make([]workerapi.Take, 0, len(ids))}
-	for i, id := range ids {
+	for _, id := range ids {
 		if !takeID.MatchString(id) {
 			s.settle(nil)
-			s.fail(w, r, &upstreamError{status: http.StatusBadGateway, msg: "unreadable reply"})
-			return
+			return workerapi.RecordResponse{}, &upstreamError{status: http.StatusBadGateway, msg: "unreadable reply"}
 		}
+	}
+	out := workerapi.RecordResponse{Takes: make([]workerapi.Take, 0, len(ids))}
+	for i, id := range ids {
 		// The reply's status is the first take's; the others wait behind it.
 		status := workerapi.StatusQueued
 		if id == made.ID {
@@ -119,7 +214,7 @@ func (s *Server) record(w http.ResponseWriter, r *http.Request) {
 	}
 	s.settle(ids)
 	s.log.Info("takes started", "count", len(ids), "first", ids[0])
-	httpx.WriteJSON(w, http.StatusOK, out)
+	return out, nil
 }
 
 // wantsWords reports the refusal of a model that takes tempo, key and metre only as words of the description
@@ -227,8 +322,12 @@ func (s *Server) refresh(ctx context.Context, id string) (workerapi.Take, error)
 			}
 			return workerapi.Take{}, err
 		}
+		if !t.final {
+			// Under t.mu, as forget above: mu is only ever taken after a take's lock, never held while waiting for one.
+			s.adopt(id)
+		}
 	}
-	out := workerapi.Take{ID: id, Status: t.status, Seed: t.seed, Plan: t.plan, Seconds: t.secs}
+	out :=workerapi.Take{ID: id, Status: t.status, Seed: t.seed, Plan: t.plan, Seconds: t.secs}
 	switch {
 	case t.status == workerapi.StatusRunning:
 		out.Stage, out.Fraction = t.stage, t.frac
