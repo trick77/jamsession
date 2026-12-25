@@ -82,8 +82,8 @@ const (
 	sayFirstSong = "Ich habe Text und Stil geschrieben und nehme drei Varianten auf. Das dauert ein paar Minuten."
 	sayFailed    = "Das hat gerade nicht geklappt. Nochmal versuchen?"
 	sayStopped   = "Das habe ich angehalten."
-	sayTooLong   = "Der Text ist zu lang für eine Aufnahme. Soll ich ihn kürzen?"
-	fixTooLong   = "Kürze den Text, damit er in eine Aufnahme passt."
+	sayTooLong   = "Der Text wurde zu lang für eine Aufnahme. Soll ich es kürzer versuchen?"
+	fixTooLong   = " Halte den Text so kurz, dass er in eine Aufnahme passt."
 )
 
 // stand describes the song as it counts right now, for the model: what is current, what waits to be taken over,

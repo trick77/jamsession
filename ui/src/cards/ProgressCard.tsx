@@ -45,8 +45,9 @@ export function ProgressCard(props: { item: Item; recording: Recording }) {
       details={
         <>
           <p>{copy.progress.plan(takes.length)}</p>
-          {status && status.waiting > 0 && (
-            <p>{copy.progress.ahead(status.waiting)}</p>
+          {/* The count includes the recording this card shows. */}
+          {status && status.waiting > 1 && (
+            <p>{copy.progress.ahead(status.waiting - 1)}</p>
           )}
         </>
       }

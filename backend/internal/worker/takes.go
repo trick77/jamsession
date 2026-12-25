@@ -18,6 +18,9 @@ import (
 // maxTakes bounds the cache; past it, takes that are over are forgotten (the service still knows them).
 const maxTakes = 1024
 
+// textLimit is the service's limit for description and lyrics together, in characters.
+const textLimit = 4096
+
 // sampleRate is the service's, fixed: an audio event counts samples at it.
 const sampleRate = 48000
 
@@ -239,7 +242,19 @@ func inWords(in newSong) newSong {
 		parts = append(parts, strconv.Itoa(in.Timesignature)+"/4 time")
 	}
 	if len(parts) > 0 {
-		in.Caption = strings.TrimRight(strings.TrimSpace(in.Caption), ".,;") + ", " + strings.Join(parts, ", ") + "."
+		suffix := ", " + strings.Join(parts, ", ") + "."
+		caption := []rune(strings.TrimRight(strings.TrimSpace(in.Caption), ".,;"))
+		// The app sized description and lyrics to the service's limit without these words: make room for them
+		// at the description's end, on a word, never in the lyrics.
+		room := textLimit - len([]rune(in.Lyrics)) - len([]rune(suffix))
+		if room > 0 && len(caption) > room {
+			cut := strings.TrimRight(string(caption[:room]), " ")
+			if i := strings.LastIndexAny(cut, " ,"); i > 0 {
+				cut = cut[:i]
+			}
+			caption = []rune(strings.TrimRight(cut, " .,;"))
+		}
+		in.Caption = string(caption) + suffix
 	}
 	in.BPM, in.Keyscale, in.Timesignature = 0, "", 0
 	return in

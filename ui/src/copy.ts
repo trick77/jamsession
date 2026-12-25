@@ -160,7 +160,9 @@ export const copy = {
         ? "Eine Aufnahme wird gemacht."
         : `${of} Aufnahmen nacheinander, die beste zeige ich dir zuerst.`,
     ahead: (n: number) =>
-      n === 1 ? "1 wartet in der Schlange." : `${n} warten in der Schlange.`,
+      n === 1
+        ? "Eine weitere Aufnahme wartet in der Schlange."
+        : `${n} weitere Aufnahmen warten in der Schlange.`,
   },
 
   recording: {

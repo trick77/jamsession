@@ -176,19 +176,15 @@ func (s *Server) watch() {
 	}
 }
 
-// lockBusy says whether the render lock is held, by this worker or by another tool.
+// lockBusy says whether this worker holds the render lock.
 func (s *Server) lockBusy() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.lock != nil {
 		return true
 	}
-	f, err := os.Open(s.cfg.LockPath)
-	if err != nil {
-		return false // no lock file yet: nobody has ever taken it
-	}
-	defer func() { _ = f.Close() }() // closing also drops the lock the probe took
-	// flock cannot be asked who holds it, only tried. The probe holds the lock for the instant between this line
-	// and the close; mu keeps our own record requests out of that instant.
-	return syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil // #nosec G115 -- a file descriptor
+	// Another tool's hold is not looked for: flock can only be tried, never asked, and a try holds the lock for
+	// an instant in which that tool's own try would fail and it would skip a render on an idle Mac. A record
+	// request finds out by itself and is answered 503.
+	return false
 }

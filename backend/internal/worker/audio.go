@@ -172,16 +172,29 @@ func (s *Server) encode(id, path string) error {
 		}
 		return err
 	}
-	_, err = io.Copy(src, body)
-	_ = body.Close()
-	if cerr := src.Close(); err == nil {
-		err = cerr
-	}
-	if err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
+	// Read and written apart, so the two failures stay apart: a full disk here is the worker's own (500), a
+	// download that broke off is the service's (502). Neither is "not there right now" (503), which the app
+	// would wait out for ever.
+	var werr error
+	buf := make([]byte, 256<<10)
+	for werr == nil && err == nil {
+		var n int
+		n, err = body.Read(buf)
+		if n > 0 {
+			_, werr = src.Write(buf[:n])
 		}
-		return &upstreamError{msg: "the download broke off"}
+	}
+	_ = body.Close()
+	if cerr := src.Close(); werr == nil {
+		werr = cerr
+	}
+	switch {
+	case ctx.Err() != nil:
+		return ctx.Err()
+	case werr != nil:
+		return fmt.Errorf("keep the take's audio: %w", werr)
+	case !errors.Is(err, io.EOF):
+		return &upstreamError{status: http.StatusBadGateway, msg: "the download broke off"}
 	}
 
 	dst, err := os.CreateTemp(s.cfg.TmpDir, id+"-*"+partSuffix)

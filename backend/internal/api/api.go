@@ -122,6 +122,10 @@ type Recorder interface {
 	Status(ctx context.Context) Status
 }
 
+// AudioName is where a take's MP3 lives, below the data directory. The queue writes it there and stores the name
+// with the take; deleting a song removes it by this name even when the row never got it.
+func AudioName(takeID string) string { return "audio/" + takeID + ".mp3" }
+
 // Notifier tells whoever watches a song that its thread changed and should be read again. Every part that writes
 // to a thread calls it after the write. It never blocks.
 type Notifier interface {
