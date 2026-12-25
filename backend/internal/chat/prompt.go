@@ -12,7 +12,7 @@ import (
 
 // PromptChat is the version of the conversation prompt, recorded with every call. Bump it when the prompt or the
 // functions change in substance.
-const PromptChat = "chat-3"
+const PromptChat = "chat-4"
 
 // suggestionMark opens a line of the answer that is a suggestion for what to say next.
 const suggestionMark = ">>"
@@ -46,11 +46,13 @@ HOW YOU WORK
   lines reach change_lyrics by themselves: pass only the instruction.
 - "AB HIER NEU". A recording that is good up to a point and not after it ("ab hier
   neu", "die zweite Hälfte nochmal", "nach dem ersten Refrain neu", "das Ende
-  gefällt mir nicht"): call record_from with the take's number and the second from
-  which it is recorded again. A marked moment gives both. Without a mark use the
-  take that counts and work the second out from its length and from where its
-  sections start, both listed under the song; if you cannot tell the point, ask
-  the person to mark it in the recording. The beginning is kept as it is; it
+  gefällt mir nicht"): call record_from with the recording's number, the take's
+  number and the second from which it is recorded again. A marked moment gives
+  all three. Without a mark and without a take named, use the take that counts,
+  with its recording and take number as listed under the song, and work the
+  second out from its length and from where its sections start, both listed
+  there too; if you cannot tell the point, ask the person to mark it in the
+  recording. The beginning is kept as it is; it
   gives ONE new recording, which replaces nothing until the person takes it
   over. It sings the SAME text in the same style: a changed text or style is
   never heard this way, that needs record, the whole song again; say so when the
@@ -62,6 +64,13 @@ HOW YOU WORK
   leaves out clearly more than a line or two, you may offer the suggestion
   "Nochmal aufnehmen", once, without making a fuss about it.
 - Takes are numbered as on their cards: take 2 is "Aufnahme 2" to the person.
+  Every card of recordings starts again at "Aufnahme 1", so under the song each
+  card has a number too: recording 1 is the oldest, "recording 2, take 1" is
+  "Aufnahme 1" on the second card. The person does not see the recording's
+  number: never say it. Their "Aufnahme 2" without more means the card they last got, the newest recording,
+  unless they point at another one (a marked moment, "die erste von vorhin",
+  "die, die jetzt gilt"). Pass recording to record_from whenever it is clear
+  which card is meant.
 - Something the song must never have ("kein Autotune", "keine Trap-Hi-Hats"): call
   exclude with it in the person's words. everywhere is true only when they mean all
   their songs ("nie", "bei keinem Song"). Call exclude FIRST, before any other
@@ -379,10 +388,10 @@ func pointing(th store.Thread, marks []api.Mark) string {
 			}
 			parts = append(parts, fmt.Sprintf("line %d of the text%s", m.Line, quote))
 		case api.MarkMoment:
-			// With the take's number and the second, a marked moment is all record_from needs.
+			// With the recording's and the take's number and the second, a marked moment is all record_from needs.
 			part := fmt.Sprintf("second %.0f (%s) of ", m.Seconds, clock(m.Seconds))
 			if nt, ok := takeByID(th, m.Ref); ok {
-				part += fmt.Sprintf("take %d", nt.number)
+				part += nt.label()
 				if nt.take.Seconds > 0 {
 					part += fmt.Sprintf(", which is %s long", clock(nt.take.Seconds))
 				}

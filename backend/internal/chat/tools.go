@@ -169,9 +169,14 @@ var tools = []llmwire.Tool{
 			"new take with the same text and style as that take. Its card shows the progress. The new take " +
 			"replaces nothing until the person takes it over. Not for a changed text or style: that is record.",
 		Parameters: object([]string{"take", "seconds"}, map[string]any{
+			"recording": map[string]any{"type": "integer", "minimum": 1,
+				"description": "The number of the recording the take belongs to, as given with the marked moment " +
+					`or under the song ("recording 2, take 1" is 2). Take numbers come again on every recording: ` +
+					"pass it whenever it is clear which recording is meant. Without it the take is the marked " +
+					"one, else the one of that number in the newest recording that has one."},
 			"take": map[string]any{"type": "integer", "minimum": 1,
-				"description": `The take's number as the person sees it ("Aufnahme 2" is 2), as given with the ` +
-					"marked moment or under the song."},
+				"description": `The take's number as the person sees it on its card ("Aufnahme 2" is 2), as given ` +
+					"with the marked moment or under the song."},
 			"seconds": map[string]any{"type": "number",
 				"description": "The point in the take, in seconds from its start, from which it is recorded again; " +
 					"everything before it is kept."},
