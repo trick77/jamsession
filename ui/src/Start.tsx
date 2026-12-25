@@ -1,8 +1,16 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
-import { createSong, listSongs, type Song } from "./api";
+import {
+  artists as listArtists,
+  createSong,
+  listSongs,
+  savedSheets,
+  type Artist,
+  type Sheet,
+  type Song,
+} from "./api";
 import { copy } from "./copy";
 import { Cover } from "./Cover";
-import { hueOf } from "./hue";
+import { artistHue, hueOf } from "./hue";
 import { Library } from "./Library";
 import { PlayerBar } from "./player";
 import { Link, songPath, useNavigate } from "./route";
@@ -19,13 +27,31 @@ export function artistsOf(songs: Song[]): string[] {
   return [...new Set(byRecency.map((s) => s.artist).filter(Boolean))];
 }
 
-export function Start() {
+// Who a new song can be by: the artists with songs, the most recently touched first, then those without any.
+export function whoList(songs: Song[], known: Artist[]): string[] {
+  return [...new Set([...artistsOf(songs), ...known.map((a) => a.name)])];
+}
+
+// Adds "im Stil «name»" to what is typed, or takes it out again.
+export function toggleStyle(text: string, name: string): string {
+  const phrase = copy.start.inStyle(name);
+  if (!text.includes(phrase)) return `${text.trimEnd()} ${phrase}`.trimStart();
+  return text
+    .replace(phrase, "")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}
+
+// artist: the name the address asks a new song to go under.
+export function Start(props: { artist?: string }) {
   const navigate = useNavigate();
   const [state, setState] = useState<Songs>({ kind: "loading" });
   const [attempt, setAttempt] = useState(0);
+  const [known, setKnown] = useState<Artist[]>([]);
+  const [sheets, setSheets] = useState<Sheet[]>([]);
   const [text, setText] = useState("");
   // null: the user has not chosen, the most recent artist stands.
-  const [picked, setPicked] = useState<string | null>(null);
+  const [picked, setPicked] = useState<string | null>(props.artist ?? null);
   const [typed, setTyped] = useState("");
   const [whoOpen, setWhoOpen] = useState(false);
   const [creating, setCreating] = useState(false);
@@ -45,9 +71,22 @@ export function Start() {
     return () => abort.abort();
   }, [attempt]);
 
-  const artists = state.kind === "ready" ? artistsOf(state.songs) : [];
+  // What the field can do without: the artists that have no song yet, and the styles kept for later. A read
+  // that fails leaves them out.
+  useEffect(() => {
+    const abort = new AbortController();
+    const quiet = (err: unknown) => {
+      if (!abort.signal.aborted) console.error(err);
+    };
+    listArtists(abort.signal).then((rows) => setKnown(rows ?? []), quiet);
+    savedSheets(abort.signal).then((rows) => setSheets(rows ?? []), quiet);
+    return () => abort.abort();
+  }, []);
+
+  const artists = whoList(state.kind === "ready" ? state.songs : [], known);
   const who = picked ?? artists[0] ?? "";
-  useHue(who ? hueOf(who) : null);
+  const whoKnown = known.find((a) => a.name === who);
+  useHue(who ? (whoKnown ? artistHue(whoKnown) : hueOf(who)) : null);
 
   const begin = async () => {
     const said = text.trim();
@@ -184,6 +223,25 @@ export function Start() {
             </button>
           ))}
         </div>
+        {sheets.length > 0 && (
+          <div className="kept" role="group" aria-label={copy.start.sheets}>
+            <span>{copy.start.sheets}</span>
+            {sheets.map((sheet) => (
+              <button
+                key={sheet.id}
+                type="button"
+                className="chip"
+                aria-pressed={text.includes(copy.start.inStyle(sheet.name))}
+                onClick={() => {
+                  setText((had) => toggleStyle(had, sheet.name));
+                  idea.current?.focus();
+                }}
+              >
+                {sheet.name}
+              </button>
+            ))}
+          </div>
+        )}
         {state.kind === "loading" && (
           <p className="quiet" role="status">
             {copy.start.loading}

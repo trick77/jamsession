@@ -11,11 +11,15 @@ export function StyleCard({ item }: { item: Item }) {
   const style = thread.styles.find((s) => s.id === item.ref);
   if (!style) return null;
   const values = facts(style);
+  const version = copy.version(versionOf(thread.styles, style.id));
+  const sheet = style.sheetId
+    ? thread.sheets.find((s) => s.id === style.sheetId)
+    : undefined;
   return (
     <Card
       id={cardId(item)}
       what={copy.style.what}
-      sub={copy.version(versionOf(thread.styles, style.id))}
+      sub={sheet ? copy.style.fromSheet(version, sheet.name) : version}
       main={
         <Current
           current={thread.song.styleId === style.id}

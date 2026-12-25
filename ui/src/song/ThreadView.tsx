@@ -1,5 +1,7 @@
 import { cancel, type Item } from "../api";
+import { CoverCard } from "../cards/CoverCard";
 import { LyricsCard } from "../cards/LyricsCard";
+import { SheetCard } from "../cards/SheetCard";
 import { NamesCard } from "../cards/NamesCard";
 import { NoteCard } from "../cards/NoteCard";
 import { RecordingCard } from "../cards/RecordingCard";
@@ -35,6 +37,10 @@ function Entry({ item }: { item: Item }) {
       return <RecordingCard item={item} />;
     case "note":
       return <NoteCard item={item} />;
+    case "cover":
+      return <CoverCard item={item} />;
+    case "sheet":
+      return <SheetCard item={item} />;
     default:
       // A kind a newer server knows and this page does not.
       return null;

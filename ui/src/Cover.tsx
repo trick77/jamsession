@@ -1,4 +1,5 @@
 import { useId } from "react";
+import { coverImageUrl } from "./api";
 import { hash, hueOf } from "./hue";
 
 const MOONS = [78, 150, 214];
@@ -16,6 +17,24 @@ export function lettering(title: string): string[] {
     }
   }
   return lines;
+}
+
+// A song's picture: its cover once it has one, the placeholder until then.
+export function CoverArt(props: {
+  // The song's id: what the placeholder is drawn from.
+  seed: string;
+  title: string;
+  coverId: string;
+}) {
+  if (!props.coverId) return <Cover seed={props.seed} title={props.title} />;
+  return (
+    <img
+      className="art"
+      src={coverImageUrl(props.coverId)}
+      alt={props.title}
+      loading="lazy"
+    />
+  );
 }
 
 // The placeholder for a cover that is not painted yet: a night landscape in the hue of its seed, with the title as

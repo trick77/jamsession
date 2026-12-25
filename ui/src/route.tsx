@@ -8,17 +8,41 @@ import {
   type ReactNode,
 } from "react";
 
-export type Route = { place: "start" } | { place: "song"; id: string };
+export type Route =
+  // artist: the name a new song is to go under, when the address asks for one.
+  | { place: "start"; artist?: string }
+  | { place: "song"; id: string }
+  | { place: "artist"; id: string };
 
-export function parseRoute(path: string): Route {
-  const m = /^\/songs\/([^/]+)\/?$/.exec(path);
-  return m
-    ? { place: "song", id: decodeURIComponent(m[1]) }
-    : { place: "start" };
+// Reads an address: the path, and for the Start its query.
+export function parseRoute(address: string): Route {
+  const [path, query = ""] = address.split("?", 2);
+  const m = /^\/(songs|artists)\/([^/]+)\/?$/.exec(path);
+  if (m) {
+    return {
+      place: m[1] === "songs" ? "song" : "artist",
+      id: decodeURIComponent(m[2]),
+    };
+  }
+  const artist = new URLSearchParams(query).get("artist");
+  return artist ? { place: "start", artist } : { place: "start" };
 }
 
 export function songPath(id: string): string {
   return `/songs/${encodeURIComponent(id)}`;
+}
+
+export function artistPath(id: string): string {
+  return `/artists/${encodeURIComponent(id)}`;
+}
+
+// The Start with the artist chosen in "von wem?".
+export function startPath(artist: string): string {
+  return artist ? `/?artist=${encodeURIComponent(artist)}` : "/";
+}
+
+function address(): string {
+  return window.location.pathname + window.location.search;
 }
 
 type Navigate = (path: string) => void;
@@ -31,14 +55,14 @@ export function useNavigate(): Navigate {
 
 // The place the address names, and the way to another one. Back and forward arrive as popstate.
 export function useRoute(): [Route, Navigate] {
-  const [path, setPath] = useState(() => window.location.pathname);
+  const [path, setPath] = useState(address);
   useEffect(() => {
-    const onPop = () => setPath(window.location.pathname);
+    const onPop = () => setPath(address());
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
   }, []);
   const navigate = useCallback((to: string) => {
-    if (to !== window.location.pathname) window.history.pushState(null, "", to);
+    if (to !== address()) window.history.pushState(null, "", to);
     setPath(to);
     window.scrollTo(0, 0);
   }, []);

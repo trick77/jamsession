@@ -9,13 +9,15 @@ export function Composer(props: {
   suggestions: string[];
   onUnmark(mark: Mark): void;
   onSend(text: string): void;
+  // What was sent last is still being answered and nothing more is taken; what is typed meanwhile stays.
+  busy?: boolean;
 }) {
   const [text, setText] = useState("");
   const input = useRef<HTMLTextAreaElement>(null);
 
   const submit = () => {
     const said = text.trim();
-    if (!said && props.marks.length === 0) return;
+    if (props.busy || (!said && props.marks.length === 0)) return;
     // A marker alone is a request too.
     props.onSend(said || copy.composer.markOnly);
     setText("");
@@ -86,7 +88,7 @@ export function Composer(props: {
           type="button"
           className="send"
           aria-label={copy.composer.send}
-          disabled={!text.trim() && props.marks.length === 0}
+          disabled={props.busy || (!text.trim() && props.marks.length === 0)}
           onClick={submit}
         >
           ↑

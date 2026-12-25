@@ -31,6 +31,8 @@ export const copy = {
       "Sonntagmorgen, niemand muss irgendwohin",
     ],
     noArtist: "Ohne Künstler",
+    sheets: "Gemerkte Stile",
+    inStyle: (name: string) => `im Stil «${name}»`,
     emptyTitle: "Hier sammeln sich deine Songs",
     emptyText:
       "Schreib oben einen Satz. Titel, Text, Stil und die erste Aufnahme entstehen von selbst.",
@@ -55,11 +57,34 @@ export const copy = {
     failed: "Ging nicht.",
   },
 
+  artist: {
+    place: "Künstler",
+    loading: "Der Künstler wird geholt.",
+    loadFailed: "Dieser Künstler liess sich nicht holen.",
+    profile: "Profil",
+    sound: "Klang",
+    look: "Bildsprache",
+    voice: "Textstimme",
+    proven: "Bewährtes",
+    noSound: "Noch nichts notiert. Sag unten, wie die Musik klingen soll.",
+    noLook: "Noch nichts notiert. Sag unten, wie die Cover aussehen sollen.",
+    noVoice: "Noch nichts notiert. Sag unten, wie die Texte sprechen sollen.",
+    noProven: "Noch leer. Hier sammelt sich, was sich bei den Songs bewährt.",
+    songs: "Songs",
+    noSongs: "Noch keine Songs.",
+    changing: "Das Profil wird umgeschrieben",
+    nameTaken: "Diesen Namen trägt schon ein anderer Künstler.",
+    changeFailed: "Das ist gerade nicht angekommen.",
+  },
+
   stand: {
     label: "Stand des Songs",
     none: "noch offen",
     recording: "läuft",
     stale: "passt nicht mehr",
+    coverMaking: "entsteht",
+    coverChosen: "gewählt",
+    toCover: "Zum Cover",
   },
 
   thread: {
@@ -138,6 +163,37 @@ export const copy = {
 
   style: {
     what: "Stil",
+    fromSheet: (version: string, name: string) =>
+      `${version}, nach Vorlage: ${name}`,
+  },
+
+  sheet: {
+    what: "Stil-Vorlage",
+    sources: "Nachgelesen bei",
+    save: "Merken",
+    saved: "Gemerkt",
+  },
+
+  cover: {
+    what: "Cover",
+    picture: (summary: string) => (summary ? `Cover: ${summary}` : "Das Cover"),
+    making: "Das Cover entsteht",
+    cancel: "Cover abbrechen",
+    cancelled: "Dieses Cover wurde abgebrochen.",
+    failed: "Das Cover hat nicht geklappt.",
+    retryMessage: "Bitte das Cover nochmal versuchen.",
+    misspelt: (read: string, lettering: string) =>
+      `Auf dem Bild steht «${read}» statt «${lettering}».`,
+    fixLettering: "Schrift korrigieren",
+    fixLetteringMessage: (read: string, lettering: string) =>
+      `Auf dem Cover steht «${read}» statt «${lettering}». Bitte die Schrift korrigieren.`,
+    titleChanged: "Titel hat sich geändert.",
+    retitle: "Titel anpassen",
+    retitleMessage: (title: string) =>
+      `Der Titel heisst jetzt «${title}». Bitte die Schrift auf dem Cover anpassen.`,
+    noLettering: "Ohne Schrift",
+    noLetteringMessage: "Bitte das Cover ohne Schrift.",
+    madeBy: (model: string) => `Gemalt von ${model}`,
   },
 
   progress: {

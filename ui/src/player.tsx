@@ -2,7 +2,7 @@ import { createContext, useContext, useSyncExternalStore } from "react";
 import { audioUrl } from "./api";
 import { copy } from "./copy";
 import { clock } from "./format";
-import { Cover } from "./Cover";
+import { CoverArt } from "./Cover";
 import { Link, songPath } from "./route";
 
 // What plays: a take, and the words the bar shows for it.
@@ -10,6 +10,8 @@ export type Track = {
   takeId: string;
   songId: string;
   title: string;
+  // The song's cover when the take was started; empty for none, the bar then draws the placeholder.
+  coverId: string;
   // "Aufnahme 1".
   label: string;
   // The take's length as the server knows it, until the audio element knows better.
@@ -74,6 +76,9 @@ export function createPlayer(): Player {
     if (state.track?.takeId !== track.takeId) {
       el.src = audioUrl(track.takeId);
       set({ track, time: 0, duration: track.seconds });
+    } else if (state.track.coverId !== track.coverId) {
+      // The song got another cover since the take was started.
+      set({ track });
     }
     return el;
   };
@@ -148,7 +153,7 @@ export function PlayerBar() {
   return (
     <div className="now" role="region" aria-label={copy.player.region}>
       <span className="now-cover" aria-hidden="true">
-        <Cover seed={track.songId} title="" />
+        <CoverArt seed={track.songId} title="" coverId={track.coverId} />
       </span>
       <Link className="now-t" to={songPath(track.songId)}>
         {copy.player.playing(track.title, track.label)}

@@ -1,4 +1,4 @@
-import type { Item, Mark, Recording, Song, Take, Thread } from "./api";
+import type { Cover, Item, Mark, Recording, Song, Take, Thread } from "./api";
 import type { Facts } from "./format";
 
 function parse(text: string): Record<string, unknown> {
@@ -73,6 +73,38 @@ export function staleness(
   if (song.lyricsId && recording.lyricsId !== song.lyricsId) return "lyrics";
   if (song.styleId && recording.styleId !== song.styleId) return "style";
   return null;
+}
+
+// A cover that is waiting for its turn or being painted.
+export function isMaking(cover: Cover): boolean {
+  return cover.status === "queued" || cover.status === "running";
+}
+
+// Whether two letterings spell the same, whatever their case and spacing.
+export function sameLettering(a: string, b: string): boolean {
+  const plain = (text: string) => text.toLowerCase().replace(/\s+/g, "");
+  return plain(a) === plain(b);
+}
+
+// What the finished picture spells instead of what it should; null when it spells it right, spells nothing
+// that was read, or should spell nothing.
+export function misspelt(cover: Cover): string | null {
+  if (!cover.lettering || !cover.read.trim()) return null;
+  return sameLettering(cover.lettering, cover.read) ? null : cover.read.trim();
+}
+
+// A page a style sheet names, as a link may show it: its host without "www.". Null for anything that is not a
+// web address, which must not become a link.
+export function hostOf(url: string): string | null {
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+      return null;
+    }
+    return parsed.host.replace(/^www\./, "");
+  } catch {
+    return null;
+  }
 }
 
 // Versions are numbered in the order they were made, from 1; 0 when the id names none.

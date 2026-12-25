@@ -21,7 +21,26 @@ export function hueOf(text: string): number {
   return hash(text) % 360;
 }
 
-// A song's page takes the artist's hue, so an artist's songs share a colour; without an artist the song's own.
-export function pageHue(song: { id: string; artist: string }): number {
-  return hueOf(song.artist || song.id);
+// A song's page takes the hue the server names: its cover's, else its artist's. Where it names none (-1), one
+// derived from the artist, so an artist's songs share a colour; without an artist from the song itself.
+export function pageHue(song: {
+  id: string;
+  artist: string;
+  hue: number;
+}): number {
+  return song.hue >= 0 ? song.hue : hueOf(song.artist || song.id);
+}
+
+// An artist's page and the Start take the artist's hue, or one derived from the name where none is chosen.
+export function artistHue(artist: { name: string; hue: number }): number {
+  return artist.hue >= 0 ? artist.hue : hueOf(artist.name);
+}
+
+// A library tile is coloured by its picture: the cover's hue once the song has one, else the placeholder's.
+export function tileHue(song: {
+  id: string;
+  coverId: string;
+  hue: number;
+}): number {
+  return song.coverId && song.hue >= 0 ? song.hue : hueOf(song.id);
 }

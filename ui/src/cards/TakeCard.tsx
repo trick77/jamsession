@@ -40,6 +40,7 @@ export function TakeCard(props: {
     takeId: take.id,
     songId: song.id,
     title: song.title || copy.untitled,
+    coverId: song.coverId,
     label: copy.take.name(numberOf(take)),
     seconds: take.seconds,
   });
