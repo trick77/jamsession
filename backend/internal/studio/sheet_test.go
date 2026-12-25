@@ -140,7 +140,7 @@ func TestStyleSheet_withoutPages(t *testing.T) {
 }
 
 func TestStyleSheet_traitsNeverNameAnyone(t *testing.T) {
-	named := "Slow folk rock in the manner of the Gleisarbeiter, swaying tempo, brushed drums. Hushed baritone, like on Nachtzug nach Chur. " +
+	named := "Slow folk rock in the manner of Die Gleisarbeiter, swaying tempo, brushed drums. Hushed baritone, like on Nachtzug nach Chur. " +
 		"Dry and warm production, long instrumental intro"
 
 	t.Run("sent back, then clean", func(t *testing.T) {
@@ -173,6 +173,21 @@ func TestStyleSheet_traitsNeverNameAnyone(t *testing.T) {
 		}
 	})
 
+	t.Run("a name of ordinary words, twice: cut whole, its words stay", func(t *testing.T) {
+		traits := "Lush seventies pop rock, electric guitar, orchestra strings, light touch on the drums, " +
+			"strings as the Electric Light Orchestra used them, stacked falsetto harmonies"
+		over := map[string]any{"kind": "artist", "name": "Electric Light Orchestra", "names": []string{"Electric Light Orchestra"}, "traits": traits}
+		s, _, _ := newStudio(sheetAnswer(t, over), sheetAnswer(t, over))
+		sh, err := s.StyleSheet(t.Context(), SheetRequest{Query: "Electric Light Orchestra"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := "Lush seventies pop rock, electric guitar, orchestra strings, light touch on the drums, stacked falsetto harmonies"
+		if sh.Traits != want {
+			t.Errorf("traits %q\nwant   %q", sh.Traits, want)
+		}
+	})
+
 	t.Run("nothing left", func(t *testing.T) {
 		only := "Sounds like the Gleisarbeiter, like Nachtzug nach Chur"
 		s, _, _ := newStudio(sheetAnswer(t, map[string]any{"traits": only}), sheetAnswer(t, map[string]any{"traits": only}))
@@ -186,17 +201,43 @@ func TestStyleSheet_traitsNeverNameAnyone(t *testing.T) {
 		over   map[string]any
 		caught string // "" when the traits are fine as they are
 	}{
-		// Words of the query are names even where the model lists none.
-		"a word of the query": {
+		// The query is a name even where the model lists none.
+		"the query": {
 			query:  "Gleisarbeiter",
 			over:   map[string]any{"kind": "artist", "name": "Die Gleisarbeiter", "names": []string{}, "traits": goodTraits + ", the Gleisarbeiter's trademark"},
 			caught: "gleisarbeiter",
 		},
 		// A name the model corrected is caught in the spelling it gave.
-		"a word of the name": {
+		"the name": {
 			query:  "Gleisarbeitr",
-			over:   map[string]any{"kind": "artist", "name": "Die Gleisarbeiter", "names": []string{}, "traits": goodTraits + ", Gleisarbeiter harmonies"},
-			caught: "gleisarbeiter",
+			over:   map[string]any{"kind": "artist", "name": "Die Gleisarbeiter", "names": []string{}, "traits": goodTraits + ", Die Gleisarbeiter harmonies"},
+			caught: "die gleisarbeiter",
+		},
+		// An act called by music words leaves those words to the traits: only the whole name is one.
+		"the words of a name are no names": {
+			query: "Electric Light Orchestra",
+			over: map[string]any{"kind": "artist", "name": "Electric Light Orchestra", "names": []string{"Electric Light Orchestra", "Jeff Lynne"},
+				"traits": "Lush seventies pop rock, electric guitar, orchestra strings, light touch on the drums, stacked falsetto harmonies"},
+		},
+		"the whole name still is one": {
+			query: "Electric Light Orchestra",
+			over: map[string]any{"kind": "artist", "name": "Electric Light Orchestra", "names": []string{},
+				"traits": goodTraits + ", strings as the Electric Light Orchestra used them"},
+			caught: "electric light orchestra",
+		},
+		"two words, both ordinary": {
+			query: "Deep Purple",
+			over: map[string]any{"kind": "artist", "name": "Deep Purple", "names": []string{"Deep Purple"},
+				"traits": "Heavy early-seventies hard rock, deep distorted organ, galloping drums, high wailing tenor, purple-hued psychedelic haze"},
+		},
+		"a one-word name, as that word": {
+			query:  "Queen",
+			over:   map[string]any{"kind": "artist", "name": "Queen", "names": []string{"Queen"}, "traits": goodTraits + ", Queen harmonies"},
+			caught: "queen",
+		},
+		"a one-word name is not found in another word": {
+			query: "Queen",
+			over:  map[string]any{"kind": "artist", "name": "Queen", "names": []string{"Queen"}, "traits": goodTraits + ", sung by drag queens in a choir"},
 		},
 		"a listed name the query does not hold": {
 			query:  "Nachtzug nach Chur",

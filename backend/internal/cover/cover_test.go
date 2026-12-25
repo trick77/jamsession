@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"os"
@@ -607,8 +608,16 @@ func TestImageFails(t *testing.T) {
 	}
 }
 
-func TestRetry_OnceWhenTheNetworkFails(t *testing.T) {
-	down := &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}
+// verdict is an error of the image service that says whether its request may be made again.
+type verdict struct {
+	error
+	again bool
+}
+
+func (v verdict) Retryable() bool { return v.again }
+
+func TestRetry_OnceWhenTheRequestWasNeverTaken(t *testing.T) {
+	down := verdict{&net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}, true}
 	t.Run("then it answers", func(t *testing.T) {
 		r := newRig(t)
 		r.img.answer = func(_ context.Context, n int, _ api.ImageRequest) (api.Image, error) {
@@ -648,7 +657,67 @@ func TestRetry_OnceWhenTheNetworkFails(t *testing.T) {
 	})
 }
 
-func TestRetry_OnceWhenTheCallRunsOutOfTime(t *testing.T) {
+// A request the service took may be painted and billed whatever became of the call: it is never made twice.
+func TestNoRetry_OnceTheRequestWasTaken(t *testing.T) {
+	lost := &net.OpError{Op: "read", Net: "tcp", Err: errors.New("connection reset by peer")}
+	for _, tc := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"the error says so", fmt.Errorf("fetch the picture: %w", verdict{lost, false}), "connection reset"},
+		{"the error says nothing", fmt.Errorf("image service: %w", lost), "connection reset"},
+		{"cut short", io.ErrUnexpectedEOF, "unexpected EOF"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t)
+			r.img.answer = func(_ context.Context, n int, _ api.ImageRequest) (api.Image, error) {
+				if n == 1 {
+					return api.Image{}, tc.err
+				}
+				return picture(n), nil
+			}
+			r.run(r.p)
+			id := r.paintNew()
+			c := r.waitStatus(id, store.CoverFailed)
+			if !strings.Contains(c.Error, tc.want) || c.File != "" {
+				t.Errorf("cover = %+v, want an error with %q", c, tc.want)
+			}
+			// Failed is written after the decision not to ask again.
+			if n := len(r.img.calls()); n != 1 {
+				t.Errorf("image calls = %d, want 1: the picture may be paid for twice", n)
+			}
+			r.noFile(id)
+		})
+	}
+
+	t.Run("the call ran out of time", func(t *testing.T) {
+		r := newRig(t)
+		// Must fire: short, and the fake sits the first call out.
+		r.o.CallTimeout = 10 * time.Millisecond
+		r.p = r.painter()
+		r.img.answer = func(ctx context.Context, n int, _ api.ImageRequest) (api.Image, error) {
+			if n == 1 {
+				<-ctx.Done()
+				return api.Image{}, ctx.Err()
+			}
+			return picture(n), nil
+		}
+		r.run(r.p)
+		id := r.paintNew()
+		c := r.waitStatus(id, store.CoverFailed)
+		if !strings.Contains(c.Error, "deadline exceeded") {
+			t.Errorf("error = %q", c.Error)
+		}
+		if n := len(r.img.calls()); n != 1 {
+			t.Errorf("image calls = %d, want 1: the picture may be paid for twice", n)
+		}
+		r.noFile(id)
+	})
+}
+
+// A request that was never taken is asked again even when the wait for it used the call's time up.
+func TestRetry_WhenTheCallRanOutOfTimeBeforeItWasTaken(t *testing.T) {
 	r := newRig(t)
 	// Must fire: short, and the fake sits the first call out.
 	r.o.CallTimeout = 10 * time.Millisecond
@@ -656,7 +725,7 @@ func TestRetry_OnceWhenTheCallRunsOutOfTime(t *testing.T) {
 	r.img.answer = func(ctx context.Context, n int, _ api.ImageRequest) (api.Image, error) {
 		if n == 1 {
 			<-ctx.Done()
-			return api.Image{}, ctx.Err()
+			return api.Image{}, verdict{ctx.Err(), true}
 		}
 		return picture(n), nil
 	}
@@ -1110,18 +1179,22 @@ func TestOptionsDefaults(t *testing.T) {
 	}
 }
 
-func TestTransient(t *testing.T) {
+func TestRetryable(t *testing.T) {
+	dns := &net.DNSError{Err: "no such host", Name: "img.example"}
 	for _, tc := range []struct {
 		err  error
 		want bool
 	}{
-		{context.DeadlineExceeded, true},
-		{fmt.Errorf("make: %w", &net.DNSError{Err: "no such host", Name: "img.example"}), true},
+		{verdict{dns, true}, true},
+		{fmt.Errorf("make: %w", verdict{dns, true}), true},
+		{verdict{dns, false}, false},
+		{dns, false},
+		{context.DeadlineExceeded, false},
 		{errors.New("403: no credit"), false},
 		{context.Canceled, false},
 	} {
-		if got := transient(tc.err); got != tc.want {
-			t.Errorf("transient(%v) = %v, want %v", tc.err, got, tc.want)
+		if got := retryable(tc.err); got != tc.want {
+			t.Errorf("retryable(%v) = %v, want %v", tc.err, got, tc.want)
 		}
 	}
 }

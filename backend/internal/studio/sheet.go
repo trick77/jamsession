@@ -24,9 +24,6 @@ const (
 	// a reference and not an essay.
 	traitsMin = 40
 	traitsMax = 1200
-	// nameWordMin is the least a single word of a name needs to be looked for by itself. Shorter ones ("Yes", "Air")
-	// are common words; they are caught only as the whole name.
-	nameWordMin = 4
 )
 
 // Sheet kinds: what a style sheet was looked up for.
@@ -165,15 +162,6 @@ func cleanName(s string) string {
 	return strings.TrimSpace(strings.Trim(s, `"“”„«»*`))
 }
 
-// nameStops are words inside a name or a query that name nothing by themselves.
-var nameStops = map[string]bool{
-	"the": true, "and": true, "feat": true, "featuring": true, "from": true, "with": true, "like": true,
-	"style": true, "song": true, "songs": true, "band": true, "music": true, "album": true, "sound": true,
-	"von": true, "vom": true, "der": true, "die": true, "das": true, "den": true, "dem": true, "des": true,
-	"und": true, "mit": true, "wie": true, "nach": true, "stil": true, "lied": true, "musik": true, "eine": true,
-	"einem": true, "einen": true, "einer": true, "aber": true, "oder": true, "that": true, "this": true,
-}
-
 // wordsOf splits text into its words, lowercased.
 func wordsOf(s string) []string {
 	return strings.FieldsFunc(strings.ToLower(s), func(r rune) bool {
@@ -182,8 +170,9 @@ func wordsOf(s string) []string {
 }
 
 // sheetNames lists what the traits of a sheet must not say, each as the words it is made of: every name the model
-// listed, and, unless a genre was looked up, the words of the query and of the sheet's name. A genre's name is the
-// one thing the traits have to say, so there only the listed names count.
+// listed, and, unless a genre was looked up, the query and the sheet's name. A genre's name is the one thing the
+// traits have to say, so there only the listed names count. A name counts only whole, never by a word taken out of
+// it: acts are called by the very words that describe music ("Electric Light Orchestra", "Deep Purple").
 func sheetNames(kind, query, name string, listed []string) [][]string {
 	var out [][]string
 	add := func(words []string) {
@@ -197,40 +186,22 @@ func sheetNames(kind, query, name string, listed []string) [][]string {
 	if strings.EqualFold(strings.TrimSpace(kind), kindGenre) {
 		return out
 	}
-	for _, said := range []string{query, name} {
-		words := wordsOf(said)
-		if len(words) <= 2 {
-			add(words) // a short name is looked for whole, however short its words
-		}
-		for _, w := range words {
-			if utf8.RuneCountInString(w) >= nameWordMin && !nameStops[w] {
-				add([]string{w})
-			}
-		}
-	}
+	add(wordsOf(query))
+	add(wordsOf(name))
 	return out
 }
 
-// namedIn lists the names the text says, as whole words in a row; a plural or possessive s does not hide one.
+// namedIn lists the names the text says, as whole words in a row.
 func namedIn(text string, names [][]string) []string {
 	words := wordsOf(text)
 	var found []string
 	for _, name := range names {
 		for i := 0; i+len(name) <= len(words); i++ {
-			if sameWords(words[i:i+len(name)], name) {
+			if slices.Equal(words[i:i+len(name)], name) {
 				found = append(found, strings.Join(name, " "))
 				break
 			}
 		}
 	}
 	return found
-}
-
-// sameWords compares a run of words with a name; the name's last word may carry an s.
-func sameWords(run, name []string) bool {
-	last := len(name) - 1
-	if !slices.Equal(run[:last], name[:last]) {
-		return false
-	}
-	return run[last] == name[last] || run[last] == name[last]+"s"
 }

@@ -6,9 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
-	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -74,8 +72,8 @@ type Options struct {
 	CallTimeout time.Duration
 	// LookTimeout bounds the look at a finished picture; 1 min.
 	LookTimeout time.Duration
-	// RetryPause is the pause before the image service is asked a second time, and before the database is asked
-	// again after it failed; 2 s.
+	// RetryPause is the pause before an image service that was not reached is asked a second time, and before the
+	// database is asked again after it failed; 2 s.
 	RetryPause time.Duration
 }
 
@@ -343,28 +341,30 @@ func (p *Painter) base(ctx context.Context, c store.Cover) (data []byte, mime st
 	return data, mime, nil
 }
 
-// make asks the image service for the picture, a second time when the first failed for a reason that may pass.
+// make asks the image service for the picture, a second time when the first failed in a way that is safe to
+// repeat.
 func (p *Painter) make(ctx context.Context, log *slog.Logger, req api.ImageRequest) (api.Image, error) {
 	for try := 1; ; try++ {
 		cctx, cancel := context.WithTimeout(ctx, p.o.CallTimeout)
 		img, err := p.img.Make(cctx, req)
 		cancel()
-		if err == nil || ctx.Err() != nil || try > 1 || !transient(err) {
+		if err == nil || ctx.Err() != nil || try > 1 || !retryable(err) {
 			return img, err
 		}
-		log.InfoContext(ctx, "the image service did not answer, asking once more", logging.Err(err))
+		log.InfoContext(ctx, "the image service was not reached, asking once more", logging.Err(err))
 		if !sleep(ctx, p.o.RetryPause) {
 			return api.Image{}, ctx.Err()
 		}
 	}
 }
 
-// transient reports whether an error of the image service may pass by itself: the call ran out of time, or the
-// connection failed. Everything else is the service's answer (it refuses the prompt, the key, the request), and
-// asking again would only pay or fail again.
-func transient(err error) bool {
-	var ne net.Error
-	return errors.Is(err, context.DeadlineExceeded) || errors.As(err, &ne) || errors.Is(err, io.ErrUnexpectedEOF)
+// retryable reports whether the image service may be asked again after err. Only the imager knows whether its
+// request was taken, and a request once taken may be painted and billed whatever happened to the call (it ran out
+// of time, the connection broke, the picture could not be fetched): a second one would pay twice. So an error
+// counts only when it says itself, by a Retryable method in its chain, that nothing was taken.
+func retryable(err error) bool {
+	var r interface{ Retryable() bool }
+	return errors.As(err, &r) && r.Retryable()
 }
 
 // write puts the picture below the data directory. The file appears under its name only once it is whole: it is
