@@ -63,6 +63,9 @@ func (s *Store) Close() error { return s.db.Close() }
 // Ping is the readiness check.
 func (s *Store) Ping(ctx context.Context) error { return s.db.PingContext(ctx) }
 
+// NewID draws an id for a row whose file has to be written, under that id, before the row (AddTune).
+func NewID() string { return newID() }
+
 // newID is 32 random hex characters.
 func newID() string {
 	b := make([]byte, 16)

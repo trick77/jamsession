@@ -56,14 +56,14 @@ func scanRecording(rows *sql.Rows) (Recording, error) {
 	var r Recording
 	var created, finished int64
 	err := rows.Scan(&r.ID, &r.SongID, &r.LyricsID, &r.StyleID, &r.Status, &r.Error, &created, &finished,
-		&r.SourceTakeID, &r.KeepSeconds, &r.Model, &r.Led)
+		&r.SourceTakeID, &r.KeepSeconds, &r.Model, &r.Led, &r.TuneID)
 	r.CreatedAt, r.FinishedAt = fromMillis(created), fromMillis(finished)
 	r.Takes = []Take{}
 	return r, err
 }
 
 const recordingColumns = `id, song_id, lyrics_id, style_id, status, error, created_at, finished_at, source_take_id,
-	keep_seconds, model, led`
+	keep_seconds, model, led, tune_id`
 
 func scanTake(rows *sql.Rows) (Take, error) {
 	var t Take
@@ -90,13 +90,16 @@ func scanTake(rows *sql.Rows) (Take, error) {
 const takeColumns = `id, recording_id, song_id, seed, worker_ref, status, stage, fraction, plan, seconds, rating, reason,
 	align, lines, fidelity, extra, audio, error, created_at`
 
-// AddRecording queues a recording of the song from those versions, with one take per seed.
+// AddRecording queues a recording of the song from those versions, with one take per seed. It follows the song's
+// current tune; a song without one, the tune dropped last that is still listened to, and then it waits for that
+// (ClaimRecording).
 func (s *Store) AddRecording(ctx context.Context, songID, lyricsID, styleID string, seeds []int64) (Recording, error) {
 	return s.addRecording(ctx, Recording{SongID: songID, LyricsID: lyricsID, StyleID: styleID}, seeds)
 }
 
 // AddRetake queues a recording "from here on": its takes keep keepSeconds of the source take's beginning and record
-// the rest again. ErrNotFound when the source take is not one of the song's.
+// the rest again, after the tune the source take followed, if any. ErrNotFound when the source take is not one of
+// the song's.
 func (s *Store) AddRetake(ctx context.Context, songID, lyricsID, styleID, sourceTakeID string, keepSeconds float64, seeds []int64) (Recording, error) {
 	return s.addRecording(ctx, Recording{SongID: songID, LyricsID: lyricsID, StyleID: styleID, SourceTakeID: sourceTakeID,
 		KeepSeconds: keepSeconds}, seeds)
@@ -109,19 +112,29 @@ func (s *Store) addRecording(ctx context.Context, r Recording, seeds []int64) (R
 		if err := s.touch(ctx, tx, songID); err != nil {
 			return err
 		}
+		// Read in the same transaction: a tune that ends meanwhile has the recording follow it or lets go of it.
+		var tune *sql.Row
 		if r.SourceTakeID != "" {
-			var n int
-			err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM takes WHERE id = ? AND song_id = ?`, r.SourceTakeID, songID).Scan(&n)
-			if err != nil {
-				return err
-			}
-			if n == 0 {
-				return ErrNotFound
-			}
+			tune = tx.QueryRowContext(ctx,
+				`SELECT r.tune_id FROM takes t JOIN recordings r ON r.id = t.recording_id WHERE t.id = ? AND t.song_id = ?`,
+				r.SourceTakeID, songID)
+		} else {
+			tune = tx.QueryRowContext(ctx,
+				`SELECT CASE WHEN s.tune_id <> '' THEN s.tune_id ELSE COALESCE(
+				 (SELECT id FROM tunes WHERE song_id = s.id AND status = ? ORDER BY created_at DESC, rowid DESC LIMIT 1), '') END
+				 FROM songs s WHERE s.id = ?`, TuneListening, songID)
 		}
-		_, err := tx.ExecContext(ctx,
-			`INSERT INTO recordings (id, song_id, lyrics_id, style_id, created_at, source_take_id, keep_seconds) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-			r.ID, r.SongID, r.LyricsID, r.StyleID, r.CreatedAt.UnixMilli(), r.SourceTakeID, r.KeepSeconds)
+		err := tune.Scan(&r.TuneID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx,
+			`INSERT INTO recordings (id, song_id, lyrics_id, style_id, created_at, source_take_id, keep_seconds, tune_id)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+			r.ID, r.SongID, r.LyricsID, r.StyleID, r.CreatedAt.UnixMilli(), r.SourceTakeID, r.KeepSeconds, r.TuneID)
 		if err != nil {
 			return err
 		}
@@ -180,11 +193,16 @@ func (s *Store) Recording(ctx context.Context, id string) (Recording, error) {
 	return rec, nil
 }
 
-// ClaimRecording takes the oldest queued recording and marks it running; false when none waits.
+// ClaimRecording takes the oldest queued recording and marks it running; false when none can start. One whose tune
+// is still listened to is passed over, younger ones go first: FinishTune, FailTune and CancelTunes free it, and the
+// caller has to claim again after them.
 func (s *Store) ClaimRecording(ctx context.Context) (Recording, bool, error) {
 	var id string
 	err := s.tx(ctx, func(tx *sql.Tx) error {
-		err := tx.QueryRowContext(ctx, `SELECT id FROM recordings WHERE status = ? ORDER BY created_at, rowid LIMIT 1`, RecordingQueued).Scan(&id)
+		err := tx.QueryRowContext(ctx,
+			`SELECT id FROM recordings r WHERE status = ?
+			 AND NOT EXISTS (SELECT 1 FROM tunes t WHERE t.id = r.tune_id AND t.status = ?)
+			 ORDER BY created_at, rowid LIMIT 1`, RecordingQueued, TuneListening).Scan(&id)
 		if err != nil {
 			return err
 		}
@@ -498,6 +516,9 @@ func (s *Store) Thread(ctx context.Context, songID string) (Thread, error) {
 	}
 	if th.Covers, err = collect(ctx, s.db, scanCover,
 		`SELECT `+coverColumns+` FROM covers WHERE song_id = ? ORDER BY created_at, rowid`, songID); err != nil {
+		return Thread{}, err
+	}
+	if th.Tunes, err = s.Tunes(ctx, songID); err != nil {
 		return Thread{}, err
 	}
 	if th.Sheets, err = s.threadSheets(ctx, songID); err != nil {
