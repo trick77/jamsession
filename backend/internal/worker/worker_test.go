@@ -153,6 +153,33 @@ func TestRecord(t *testing.T) {
 	}
 }
 
+func TestRecordSaysValuesInWordsWhenTheModelWantsThem(t *testing.T) {
+	g := newRig(t, nil)
+	g.music.nextIDs = []string{idA}
+	// The first request carries values and is refused the way YuE2 refuses them; the second goes through.
+	refusals := 1
+	g.music.createReply = func() (int, any) {
+		if refusals == 0 {
+			return 200, map[string]any{"id": idA, "status": "running", "options": map[string]any{"seed": 7}, "batch": []string{idA}}
+		}
+		refusals--
+		return 400, map[string]any{"error": "For native YuE2, include tempo, key and meter in the description"}
+	}
+	status, raw, _ := g.do(http.MethodPost, workerapi.PathTakes, workerapi.RecordRequest{
+		Caption: "Slow folk ballad.", BPM: 84, Keyscale: "A minor", Beats: 4, Seconds: 40,
+	})
+	if status != 200 {
+		t.Fatalf("record: %d %s", status, raw)
+	}
+	if n := len(g.music.created); n != 2 {
+		t.Fatalf("requests to the service: got %d, want 2", n)
+	}
+	want := map[string]any{"caption": "Slow folk ballad, 84 BPM, in A minor, 4/4 time.", "duration": 40.0, "batch": 1.0}
+	if !reflect.DeepEqual(g.music.created[1], want) {
+		t.Errorf("second request: got %v, want %v", g.music.created[1], want)
+	}
+}
+
 func TestRecordLeavesZeroValuesToTheModel(t *testing.T) {
 	g := newRig(t, nil)
 	g.music.nextIDs = []string{idA}

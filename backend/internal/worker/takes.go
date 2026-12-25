@@ -81,10 +81,14 @@ func (s *Server) record(w http.ResponseWriter, r *http.Request) {
 		httpx.ServerError(w, r, err, "render lock failed")
 		return
 	}
-	made, err := s.music.create(r.Context(), newSong{
+	in := newSong{
 		Caption: req.Caption, Lyrics: req.Lyrics, Duration: req.Seconds, BPM: req.BPM, Keyscale: req.Keyscale,
 		Timesignature: req.Beats, Language: req.Language, Seed: req.Seed, Batch: req.Count,
-	})
+	}
+	made, err := s.music.create(r.Context(), in)
+	if wantsWords(err) {
+		made, err = s.music.create(r.Context(), inWords(in))
+	}
 	if err != nil {
 		s.settle(nil)
 		s.fail(w, r, err)
@@ -116,6 +120,34 @@ func (s *Server) record(w http.ResponseWriter, r *http.Request) {
 	s.settle(ids)
 	s.log.Info("takes started", "count", len(ids), "first", ids[0])
 	httpx.WriteJSON(w, http.StatusOK, out)
+}
+
+// wantsWords reports the refusal of a model that takes tempo, key and metre only as words of the description
+// (YuE2, ACE-Step 1.0), where the others take them as values. The app need not know which model is loaded: the
+// worker asks with values first and says it in words when told to.
+func wantsWords(err error) bool {
+	var up *upstreamError
+	return errors.As(err, &up) && up.status == http.StatusBadRequest &&
+		strings.Contains(up.msg, "include tempo, key and meter in the description")
+}
+
+// inWords moves tempo, key and metre from their fields to the end of the description.
+func inWords(in newSong) newSong {
+	var parts []string
+	if in.BPM > 0 {
+		parts = append(parts, strconv.Itoa(in.BPM)+" BPM")
+	}
+	if in.Keyscale != "" {
+		parts = append(parts, "in "+in.Keyscale)
+	}
+	if in.Timesignature > 0 {
+		parts = append(parts, strconv.Itoa(in.Timesignature)+"/4 time")
+	}
+	if len(parts) > 0 {
+		in.Caption = strings.TrimRight(strings.TrimSpace(in.Caption), ".,;") + ", " + strings.Join(parts, ", ") + "."
+	}
+	in.BPM, in.Keyscale, in.Timesignature = 0, "", 0
+	return in
 }
 
 func (s *Server) show(w http.ResponseWriter, r *http.Request, id string) {
