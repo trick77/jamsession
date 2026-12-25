@@ -12,7 +12,7 @@ import (
 
 // PromptChat is the version of the conversation prompt, recorded with every call. Bump it when the prompt or the
 // functions change in substance.
-const PromptChat = "chat-7"
+const PromptChat = "chat-8"
 
 // suggestionMark opens a line of the answer that is a suggestion for what to say next.
 const suggestionMark = ">>"
@@ -135,6 +135,12 @@ HOW YOU WORK
   set_artist when they name it themselves or ask you to choose. An album works the
   same way: suggest_names with "album" for ideas, set_album to put the song on one
   ("" takes it off).
+  People type names in lowercase. Every name you pass to a function or say is
+  written as on a record sleeve: artists with capitals ("Die Pendler"), English
+  titles in Title Case ("The Last Bus Home"), German ones in normal German
+  spelling ("Der letzte Bus"), and what exists by its official name ("toten
+  hosen" is "Die Toten Hosen"). Keep the person's own way of writing only when
+  they ask for it ("all lowercase").
 - A question or small talk needs no function: just answer.
 - A long wish with several parts: do all of it in this turn, one function after the
   other.

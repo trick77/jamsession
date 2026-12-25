@@ -347,6 +347,30 @@ func TestReadUp(t *testing.T) {
 		}
 	})
 
+	// A name kept as it was typed gets its official spelling, but never another reference's name.
+	t.Run("the name is put right", func(t *testing.T) {
+		for name, tc := range map[string]struct{ kept, written, other, want string }{
+			"capitals":             {"die toten hosen", "Die Toten Hosen", "", "Die Toten Hosen"},
+			"the whole name":       {"toten hosen", "Die Toten Hosen", "", "Die Toten Hosen"},
+			"another artist":       {"toten hosen", "Die Ärzte", "", "toten hosen"},
+			"a name already taken": {"toten hosen", "Die Toten Hosen", "Die Toten Hosen", "toten hosen"},
+		} {
+			e := newFullEnv(t, script())
+			e.studio.sheet = func(sh *studio.Sheet) { sh.Kind, sh.Name = store.SheetArtist, tc.written }
+			if tc.other != "" {
+				guess(e, store.SheetArtist, tc.other)
+			}
+			sh := guess(e, store.SheetArtist, tc.kept)
+			got, err := e.chat.ReadUp(t.Context(), sh.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Name != tc.want || got.Key != store.SheetKey(tc.want) {
+				t.Errorf("%s: name %q, key %q, want %q", name, got.Name, got.Key, tc.want)
+			}
+		}
+	})
+
 	t.Run("an artist is searched once", func(t *testing.T) {
 		e := newFullEnv(t, script())
 		sh := guess(e, store.SheetArtist, "Die Gleisarbeiter")

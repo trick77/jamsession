@@ -182,6 +182,30 @@ func (s *Store) RewriteSheet(ctx context.Context, sh Sheet) error {
 	return affected(res)
 }
 
+// RenameSheet gives the reference another name. What led to it by its old name still does.
+func (s *Store) RenameSheet(ctx context.Context, id, name string) error {
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		sh, err := one(ctx, tx, scanSheet, `SELECT `+sheetColumns+` FROM sheets sh WHERE sh.id = ?`, id)
+		if err != nil {
+			return err
+		}
+		key := SheetKey(name)
+		names := []string{}
+		for _, a := range append(sh.Aliases, sh.Key) {
+			if a != "" && a != key && !slices.Contains(names, a) {
+				names = append(names, a)
+			}
+		}
+		aliases, err := json.Marshal(names)
+		if err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE sheets SET name = ?, key = ?, aliases = ? WHERE id = ?`,
+			name, key, string(aliases), id)
+		return err
+	})
+}
+
 // SetSheetLyrics keeps the words of the song the reference is about, and the page they came from.
 func (s *Store) SetSheetLyrics(ctx context.Context, id, lyrics, language, source string) error {
 	res, err := s.db.ExecContext(ctx,

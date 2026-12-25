@@ -1,7 +1,9 @@
 package chat
 
 import (
+	"cmp"
 	"context"
+	"strings"
 
 	"github.com/trick77/jamsession/backend/internal/api"
 	"github.com/trick77/jamsession/backend/internal/store"
@@ -42,7 +44,7 @@ func (c *Chat) reference(ctx context.Context, songID, query string, song bool) (
 	// at ("Indie Rock"): under that name the guess would become what the genre itself is kept as, or the band
 	// another name for a reference that is no guess.
 	if !written.Known && store.SheetKey(written.Name) != key && key != "" {
-		written.Name = query
+		written.Name = cmp.Or(written.Asked, query)
 	}
 	canon := store.SheetKey(written.Name)
 	same := song == (written.Kind == store.SheetSong)
@@ -136,5 +138,31 @@ func (c *Chat) ReadUp(ctx context.Context, id string) (store.Sheet, error) {
 	if err := c.store.RewriteSheet(ctx, sh); err != nil {
 		return store.Sheet{}, err
 	}
+	if err := c.respell(ctx, sh, written.Name); err != nil {
+		return store.Sheet{}, err
+	}
 	return c.store.Sheet(ctx, id)
+}
+
+// respell gives a reference the official spelling of its name: other capitals, or the whole name of an artist
+// kept under a part of it ("toten hosen", "Die Toten Hosen"). Any other name is not this reference's, and neither
+// is one that leads to another reference already.
+func (c *Chat) respell(ctx context.Context, sh store.Sheet, name string) error {
+	key := store.SheetKey(name)
+	if key == "" || name == sh.Name {
+		return nil
+	}
+	if key != sh.Key {
+		if sh.Kind != store.SheetArtist || !strings.Contains(" "+key+" ", " "+sh.Key+" ") {
+			return nil
+		}
+		other, found, err := c.store.FindSheet(ctx, key)
+		if err != nil {
+			return err
+		}
+		if found && other.ID != sh.ID {
+			return nil
+		}
+	}
+	return c.store.RenameSheet(ctx, sh.ID, name)
 }
