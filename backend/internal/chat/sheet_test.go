@@ -231,7 +231,7 @@ func TestWriteSong_inTheStyleOf(t *testing.T) {
 
 	t.Run("a saved sheet needs no look-up", func(t *testing.T) {
 		e := newFullEnv(t, script(
-			does(call(toolWriteSong, `{"idea":"Heimkommen","sheet":"sommerstil"}`)),
+			does(call(toolWriteSong, `{"idea":"Heimkommen","sheet":"mein sommerstil"}`)),
 			says("Ich habe den Song geschrieben."),
 		))
 		saved := e.savedSheet("Mein Sommerstil")
@@ -293,9 +293,9 @@ func TestSheetResolution(t *testing.T) {
 	e := newFullEnv(t, lazy(
 		fixed(does(call(toolLookUpStyle, `{"query":"Sommer in Chur"}`))),
 		fixed(does(
-			call(toolChangeStyle, `{"instruction":"a","sheet":"SOMMERSTIL"}`),   // a saved one, by part of its name
-			call(toolChangeStyle, `{"instruction":"b","sheet":"sommer"}`),       // the thread's comes before the saved one
-			call(toolChangeStyle, `{"instruction":"c","sheet":" Winterstil "}`), // a saved one, by its whole name
+			call(toolChangeStyle, `{"instruction":"a","sheet":"MEIN SOMMERSTIL"}`), // a saved one, whatever the case
+			call(toolChangeStyle, `{"instruction":"b","sheet":"sommer in chur"}`),  // the thread's, by its name
+			call(toolChangeStyle, `{"instruction":"c","sheet":" Winterstil "}`),    // a saved one, by its whole name
 			call(toolChangeStyle, `{"instruction":"d","sheet":"Dudelsack"}`),
 			call(toolChangeStyle, `{"instruction":"e"}`),
 		)),
