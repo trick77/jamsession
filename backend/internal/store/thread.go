@@ -118,18 +118,26 @@ func (s *Store) withTakes(ctx context.Context, q querier, recs []Recording) ([]R
 
 // Recording is the recording of that id with its takes.
 func (s *Store) Recording(ctx context.Context, id string) (Recording, error) {
-	recs, err := collect(ctx, s.db, scanRecording, `SELECT `+recordingColumns+` FROM recordings WHERE id = ?`, id)
+	var rec Recording
+	// One transaction: a song deleted between the two reads would otherwise look like a recording without takes.
+	err := s.tx(ctx, func(tx *sql.Tx) error {
+		recs, err := collect(ctx, tx, scanRecording, `SELECT `+recordingColumns+` FROM recordings WHERE id = ?`, id)
+		if err != nil {
+			return err
+		}
+		if len(recs) == 0 {
+			return ErrNotFound
+		}
+		if recs, err = s.withTakes(ctx, tx, recs); err != nil {
+			return err
+		}
+		rec = recs[0]
+		return nil
+	})
 	if err != nil {
 		return Recording{}, err
 	}
-	if len(recs) == 0 {
-		return Recording{}, ErrNotFound
-	}
-	recs, err = s.withTakes(ctx, s.db, recs)
-	if err != nil {
-		return Recording{}, err
-	}
-	return recs[0], nil
+	return rec, nil
 }
 
 // ClaimRecording takes the oldest queued recording and marks it running; false when none waits.

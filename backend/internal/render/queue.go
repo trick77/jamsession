@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -38,6 +39,28 @@ var (
 
 // errEmptyAudio is a finished take whose file came without a byte: nothing a retry would change.
 var errEmptyAudio = errors.New("the worker sent an empty file")
+
+// localError is a download that failed on this side: the disk, not the worker. Waiting for the Mac does not mend
+// it.
+type localError struct{ err error }
+
+func (e *localError) Error() string { return e.err.Error() }
+func (e *localError) Unwrap() error { return e.err }
+
+// diskWriter writes a download to its file and keeps the file's own error, so a full disk can be told from a
+// connection that broke: the copy reports both alike.
+type diskWriter struct {
+	f   *os.File
+	err error
+}
+
+func (d *diskWriter) Write(p []byte) (int, error) {
+	n, err := d.f.Write(p)
+	if err != nil {
+		d.err = err
+	}
+	return n, err
+}
 
 // Store is what the queue needs of the database; *store.Store has it.
 type Store interface {
@@ -83,6 +106,13 @@ type Options struct {
 	// StatusTimeout bounds the worker's answer to Status, StatusTTL is how long that answer is reused; 2 s and 3 s.
 	StatusTimeout time.Duration
 	StatusTTL     time.Duration
+	// MaxTries is how often in a row a take may fail for a reason that waiting for the Mac does not mend (the
+	// worker answers with an error other than 503, the file cannot be written here) before it is given up; 5. The
+	// queue works one recording at a time: without the bound such a take would hold up every recording after it.
+	MaxTries int
+	// ShutdownGrace is how long a request to record may still wait for its answer once the queue is told to stop:
+	// the answer carries the ids of takes the worker has started by then; 5 s.
+	ShutdownGrace time.Duration
 }
 
 func (o Options) withDefaults() Options {
@@ -99,6 +129,10 @@ func (o Options) withDefaults() Options {
 	def(&o.StopTimeout, 5*time.Second)
 	def(&o.StatusTimeout, 2*time.Second)
 	def(&o.StatusTTL, 3*time.Second)
+	def(&o.ShutdownGrace, 5*time.Second)
+	if o.MaxTries <= 0 {
+		o.MaxTries = 5
+	}
 	if o.RetryMax < o.RetryMin {
 		o.RetryMax = o.RetryMin
 	}
@@ -337,10 +371,22 @@ func (q *Queue) work(ctx context.Context, id string) {
 
 	log := q.log.With("recording", id)
 	retry := q.backoff()
+	// tries counts, per take, the failures in a row that waiting does not mend; sendTries is the request's own.
+	// In memory only: a restart gives every take its tries again.
+	tries := map[string]int{}
+	// known are the takes as last read, with the worker's ids: what is left to stop them by once the rows are gone.
+	var known []store.Take
 	for wctx.Err() == nil {
 		rec, err := q.st.Recording(wctx, id)
-		if errors.Is(err, store.ErrNotFound) {
-			return // the song was deleted
+		// A recording without takes is one caught halfway into the delete: the read fetches the takes after the
+		// recording, and none is ever queued without a take.
+		if errors.Is(err, store.ErrNotFound) || (err == nil && len(rec.Takes) == 0) {
+			// The song was deleted under the recording, which nobody cancelled: its takes would run on at the Mac
+			// for nothing.
+			sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), q.o.StopTimeout)
+			q.stop(sctx, known)
+			cancel()
+			return
 		}
 		if err != nil {
 			if wctx.Err() == nil {
@@ -352,6 +398,7 @@ func (q *Queue) work(ctx context.Context, id string) {
 		if rec.Status != store.RecordingRunning {
 			return // cancelled: whoever cancelled it stopped its takes
 		}
+		known = rec.Takes
 
 		var unsent, running []store.Take
 		for _, t := range rec.Takes {
@@ -366,15 +413,27 @@ func (q *Queue) work(ctx context.Context, id string) {
 		switch {
 		case len(unsent) > 0:
 			// Also after a restart: only the takes the worker never got are asked for again.
-			if q.send(ctx, wctx, log, rec, unsent, &retry) == stopped {
+			out, sent := q.send(ctx, wctx, log, rec, unsent, &retry, tries)
+			if out == stopped {
 				return
 			}
+			// Until the next read these ids are nowhere else in this loop.
+			known = append(known, sent...)
 		case len(running) > 0:
 			changed, reached, final := false, false, 0
 			for _, t := range running {
-				c, r, f := q.poll(wctx, log, t)
-				changed, reached = changed || c, reached || r
-				if f {
+				p := q.poll(wctx, log, t)
+				switch {
+				case p.fault != nil:
+					tries[t.ID]++
+					if tries[t.ID] >= q.o.MaxTries && q.giveUp(wctx, log, t, p, tries[t.ID]) {
+						p.changed, p.final = true, true
+					}
+				case p.reached:
+					delete(tries, t.ID)
+				}
+				changed, reached = changed || p.changed, reached || p.reached
+				if p.final {
 					final++
 				}
 			}
@@ -411,39 +470,60 @@ const (
 	stopped
 )
 
-// send asks the worker for the takes it does not have yet. A worker that is away or not ready is asked again
-// after a pause, for as long as the recording is wanted; one that refuses the request fails those takes.
-func (q *Queue) send(ctx, wctx context.Context, log *slog.Logger, rec store.Recording, unsent []store.Take, retry *backoff) outcome {
+// sendTries is the key of the request's failures among the takes' in work's count; no take has an empty id.
+const sendTries = ""
+
+// gaveUp is the reason of a take given up after n tries.
+func gaveUp(n int, err error) string {
+	return fmt.Sprintf("given up after %d tries: %v", n, err)
+}
+
+// send asks the worker for the takes it does not have yet, and returns those it started. A worker that is away or
+// not ready is asked again after a pause, for as long as the recording is wanted; one that refuses the request
+// fails those takes, and so does one that keeps answering with another error.
+func (q *Queue) send(ctx, wctx context.Context, log *slog.Logger, rec store.Recording, unsent []store.Take, retry *backoff, tries map[string]int) (outcome, []store.Take) {
 	req, err := q.request(wctx, rec, len(unsent))
 	if errors.Is(err, store.ErrNotFound) || errors.Is(err, ErrNoStyle) {
 		q.failTakes(wctx, log, unsent, "nothing to record from: "+err.Error())
-		return goOn
+		return goOn, nil
 	}
 	if err != nil {
 		if wctx.Err() == nil {
 			log.ErrorContext(ctx, "read what to record", logging.Err(err))
 			sleep(wctx, retry.next())
 		}
-		return goOn
+		return goOn, nil
 	}
+	// The same takes are asked for under the same name, also after a restart: a worker that started them and
+	// whose answer was lost answers again instead of recording them twice. Takes are stored in order, so the first
+	// one without an id names the rest.
+	req.Key = rec.ID + "/" + unsent[0].ID
 
-	// Not wctx: a cancel that cut the request short would lose the ids of takes the worker did start, and with
-	// them the way to stop them.
-	cctx, cancel := context.WithTimeout(ctx, q.o.CallTimeout)
-	started, err := q.w.Record(cctx, req)
-	cancel()
+	started, err := q.record(ctx, req)
 	if err != nil {
-		if refused(err) {
+		reason := ""
+		switch {
+		case refused(err):
 			log.WarnContext(ctx, "the worker refused the recording", logging.Err(err))
-			q.failTakes(wctx, log, unsent, err.Error())
-			return goOn
+			reason = err.Error()
+		case !away(err):
+			tries[sendTries]++
+			if n := tries[sendTries]; n >= q.o.MaxTries {
+				log.WarnContext(ctx, "the worker keeps failing the recording, giving up", "tries", n, logging.Err(err))
+				reason = gaveUp(n, err)
+			}
+		}
+		if reason != "" {
+			q.failTakes(wctx, log, unsent, reason)
+			return goOn, nil
 		}
 		if ctx.Err() == nil {
 			log.InfoContext(ctx, "the worker is not ready, asking again", logging.Err(err))
 			sleep(wctx, retry.next())
 		}
-		return goOn
+		return goOn, nil
 	}
+	delete(tries, sendTries)
 	retry.reset()
 
 	sent := make([]store.Take, 0, len(unsent))
@@ -472,10 +552,29 @@ func (q *Queue) send(ctx, wctx context.Context, log *slog.Logger, rec store.Reco
 		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), q.o.StopTimeout)
 		defer cancel()
 		q.stop(sctx, sent)
-		return stopped
+		return stopped, nil
 	}
 	q.n.Changed(rec.SongID)
-	return goOn
+	return goOn, sent
+}
+
+// record asks the worker for takes. The call is bound to neither a cancel nor, at once, a shutdown: cut short
+// after the worker took it, it would lose the ids of takes that then run with nobody to follow or stop them. A
+// shutdown leaves it ShutdownGrace for the answer, so a Mac that is away does not hold the process.
+func (q *Queue) record(ctx context.Context, req workerapi.RecordRequest) ([]workerapi.Take, error) {
+	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), q.o.CallTimeout)
+	defer cancel()
+	stop := context.AfterFunc(ctx, func() {
+		t := time.NewTimer(q.o.ShutdownGrace)
+		defer t.Stop()
+		select {
+		case <-cctx.Done():
+		case <-t.C:
+			cancel()
+		}
+	})
+	defer stop()
+	return q.w.Record(cctx, req)
 }
 
 // request builds what the worker is asked from the recording's versions.
@@ -539,18 +638,32 @@ func apply(t *store.Take, wt workerapi.Take) {
 	}
 }
 
-// poll asks the worker about one take and stores what changed. reached is false when the worker could not be
-// asked or its file not fetched, final true once the take will not change any more.
-func (q *Queue) poll(ctx context.Context, log *slog.Logger, t store.Take) (changed, reached, final bool) {
+// polled is what one look at a take brought.
+type polled struct {
+	// changed: the stored take is another now. reached: the worker was asked and the file, if due, fetched. final:
+	// the take will not change any more.
+	changed, reached, final bool
+	// fault is a failure that waiting for the Mac does not mend; asking says it came from asking about the take,
+	// not from fetching its file, so the take may still be recording.
+	fault  error
+	asking bool
+}
+
+// poll asks the worker about one take and stores what changed.
+func (q *Queue) poll(ctx context.Context, log *slog.Logger, t store.Take) polled {
 	log = log.With("take", t.ID)
 	cctx, cancel := context.WithTimeout(ctx, q.o.CallTimeout)
 	wt, err := q.w.Take(cctx, t.WorkerRef)
 	cancel()
 	if err != nil && !refused(err) {
+		if !away(err) {
+			log.WarnContext(ctx, "the worker fails to say how the take is doing", logging.Err(err))
+			return polled{fault: err, asking: true}
+		}
 		if ctx.Err() == nil {
 			log.DebugContext(ctx, "the worker does not answer", logging.Err(err))
 		}
-		return false, false, false
+		return polled{}
 	}
 
 	old := t
@@ -579,22 +692,33 @@ func (q *Queue) poll(ctx context.Context, log *slog.Logger, t store.Take) (chang
 			if ctx.Err() == nil {
 				log.WarnContext(ctx, "fetch the take's audio, trying again", logging.Err(err))
 			}
-			return false, false, false
+			if !away(err) {
+				return polled{fault: err}
+			}
+			return polled{}
 		}
 	default:
 		apply(&t, wt)
 	}
 
+	changed := false
 	if t != old {
-		if err := q.st.UpdateTake(ctx, t); err != nil {
-			if fetched != "" && errors.Is(err, store.ErrNotFound) {
-				// The song was deleted while its take came in: nothing names the file any more.
+		sctx := ctx
+		if fetched != "" {
+			// The file is in place: a cancel or a shutdown arriving now must not leave it without the row that
+			// names it, for nothing would ever remove it.
+			sctx = context.WithoutCancel(ctx)
+		}
+		if err := q.st.UpdateTake(sctx, t); err != nil {
+			if fetched != "" {
+				// Whatever failed (the song deleted meanwhile, the database): no row names the file. It is fetched
+				// again if the take is still wanted.
 				_ = os.Remove(filepath.Join(q.dataDir, filepath.FromSlash(fetched)))
 			}
 			if ctx.Err() == nil && !errors.Is(err, store.ErrNotFound) {
 				log.ErrorContext(ctx, "store the take", logging.Err(err))
 			}
-			return false, true, false
+			return polled{reached: true}
 		}
 		changed = true
 	}
@@ -603,7 +727,27 @@ func (q *Queue) poll(ctx context.Context, log *slog.Logger, t store.Take) (chang
 			changed = true
 		}
 	}
-	return changed, true, !open(t)
+	return polled{changed: changed, reached: true, final: !open(t)}
+}
+
+// giveUp fails a take that kept failing for a reason waiting does not mend, so the recordings behind it get
+// their turn; false when that could not be stored.
+func (q *Queue) giveUp(ctx context.Context, log *slog.Logger, t store.Take, p polled, n int) bool {
+	log.WarnContext(ctx, "giving the take up", "take", t.ID, "tries", n, logging.Err(p.fault))
+	if p.asking {
+		// It may still be recording, and nobody follows it from here on.
+		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), q.o.StopTimeout)
+		q.stop(sctx, []store.Take{t})
+		cancel()
+	}
+	t.Status, t.Error = store.TakeFailed, gaveUp(n, p.fault)
+	if err := q.st.UpdateTake(ctx, t); err != nil {
+		if ctx.Err() == nil && !errors.Is(err, store.ErrNotFound) {
+			log.ErrorContext(ctx, "fail the take", "take", t.ID, logging.Err(err))
+		}
+		return false
+	}
+	return true
 }
 
 // fetch downloads the take's MP3 and returns its name below the data directory. The file appears under that name
@@ -611,11 +755,11 @@ func (q *Queue) poll(ctx context.Context, log *slog.Logger, t store.Take) (chang
 func (q *Queue) fetch(ctx context.Context, t store.Take) (name string, err error) {
 	dir := filepath.Join(q.dataDir, audioDir)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return "", err
+		return "", &localError{err}
 	}
 	f, err := os.CreateTemp(dir, t.ID+".*.part")
 	if err != nil {
-		return "", err
+		return "", &localError{err}
 	}
 	defer func() {
 		if err != nil {
@@ -625,26 +769,30 @@ func (q *Queue) fetch(ctx context.Context, t store.Take) (name string, err error
 	}()
 	actx, cancel := context.WithTimeout(ctx, q.o.AudioTimeout)
 	defer cancel()
-	if err := q.w.Audio(actx, t.WorkerRef, f); err != nil {
+	dst := &diskWriter{f: f}
+	if err := q.w.Audio(actx, t.WorkerRef, dst); err != nil {
+		if dst.err != nil {
+			return "", &localError{dst.err}
+		}
 		return "", err
 	}
 	info, err := f.Stat()
 	if err != nil {
-		return "", err
+		return "", &localError{err}
 	}
 	if info.Size() == 0 {
 		return "", errEmptyAudio
 	}
 	// Synced before the rename, or a power cut can leave the final name on empty blocks.
 	if err := f.Sync(); err != nil {
-		return "", err
+		return "", &localError{err}
 	}
 	if err := f.Close(); err != nil {
-		return "", err
+		return "", &localError{err}
 	}
 	file := t.ID + ".mp3"
 	if err := os.Rename(f.Name(), filepath.Join(dir, file)); err != nil {
-		return "", err
+		return "", &localError{err}
 	}
 	return audioDir + "/" + file, nil
 }
