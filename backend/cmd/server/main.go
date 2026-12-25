@@ -17,10 +17,13 @@ import (
 	"github.com/trick77/ship/kit/logging"
 	"github.com/trick77/ship/kit/run"
 	"github.com/trick77/ship/kit/version"
+	"github.com/trick77/toolkit/fal"
 	"github.com/trick77/toolkit/llmwire"
+	"github.com/trick77/toolkit/tavily"
 
 	"github.com/trick77/jamsession/backend/internal/app"
 	"github.com/trick77/jamsession/backend/internal/chat"
+	"github.com/trick77/jamsession/backend/internal/cover"
 	"github.com/trick77/jamsession/backend/internal/events"
 	"github.com/trick77/jamsession/backend/internal/render"
 	"github.com/trick77/jamsession/backend/internal/store"
@@ -64,6 +67,8 @@ func serve() error {
 	workerURL := e.String("BACKEND_WORKER_URL", "")
 	chatModel := e.String("BACKEND_CHAT_MODEL", "glm-5.3-flash")
 	writeModel := e.String("BACKEND_WRITE_MODEL", "claude-fable-5-2")
+	falKey := e.String("BACKEND_FAL_KEY", "")
+	tavilyKey := e.String("BACKEND_TAVILY_API_KEY", "")
 	if err := e.Err(); err != nil {
 		return err
 	}
@@ -99,19 +104,37 @@ func serve() error {
 
 	hub := events.New()
 	queue := render.New(st, worker, hub, dataDir, log, render.Options{})
-	talker := chat.New(chat.Config{
+	writer := studio.New(writeLLM, writeModel, st, log)
+	conf := chat.Config{
 		Store:    st,
-		Studio:   studio.New(writeLLM, writeModel, st, log),
+		Studio:   writer,
 		Recorder: queue,
 		Notifier: hub,
 		LLM:      chatLLM,
 		Model:    chatModel,
 		Log:      log,
-	})
+	}
+	// Pictures and the web look-up are extras: without their key the app runs, the conversation says so.
+	var painter *cover.Painter
+	if falKey != "" {
+		painter = cover.New(st, imager{fal.New(falKey)}, writer, hub, dataDir, log, cover.Options{})
+		conf.Painter = painter
+	} else {
+		log.Warn("no BACKEND_FAL_KEY: covers are off")
+	}
+	if tavilyKey != "" {
+		conf.Searcher = searcher{tavily.New(tavilyKey)}
+	} else {
+		log.Warn("no BACKEND_TAVILY_API_KEY: styles are written without a web look-up")
+	}
+	talker := chat.New(conf)
 	// The queue and the answers being written outlive the HTTP server by a moment and must be over before the
 	// store closes (the deferred Close above runs last).
 	var bg sync.WaitGroup
 	bg.Go(func() { _ = queue.Run(ctx) })
+	if painter != nil {
+		bg.Go(func() { _ = painter.Run(ctx) })
+	}
 	defer func() {
 		sctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
@@ -122,7 +145,14 @@ func serve() error {
 		bg.Wait()
 	}()
 
-	a := &app.App{Store: st, Talker: talker, Recorder: queue, Events: hub, DataDir: dataDir, Tag: tags.Write, Log: log}
+	a := &app.App{
+		Store: st, Talker: talker, Recorder: queue, Events: hub, DataDir: dataDir, Tag: tags.Write, Log: log,
+		Artists: chat.NewArtists(st, writer, hub),
+	}
+	// Set only when there is one: a nil pointer in the interface would not be nil to the handlers.
+	if painter != nil {
+		a.Painter = painter
+	}
 	// In request order. CrossOrigin matters more than usual here: there is no sign-in, so a write route would
 	// otherwise take a form post from any page a LAN user has open.
 	srv := httpx.NewServer(addr, httpx.Chain(a.Handler(static),

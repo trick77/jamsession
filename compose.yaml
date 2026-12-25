@@ -51,6 +51,8 @@ services:
       BACKEND_WRITE_MODEL: ${BACKEND_WRITE_MODEL:-claude-fable-5-2}
       LLMWIRE_ZAI_API_KEY: ${LLMWIRE_ZAI_API_KEY:?set it in .env}
       LLMWIRE_ANTHROPIC_API_KEY: ${LLMWIRE_ANTHROPIC_API_KEY:?set it in .env}
+      BACKEND_FAL_KEY: ${BACKEND_FAL_KEY:-}
+      BACKEND_TAVILY_API_KEY: ${BACKEND_TAVILY_API_KEY:-}
     # No "ports:" on purpose: only Caddy reaches it, and Caddy lets in the LAN alone. There is no sign-in.
     volumes:
       # app.db and the recordings (audio/)
