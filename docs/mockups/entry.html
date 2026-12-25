@@ -1,0 +1,259 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>jamsession mock: begin, finish, references</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+/* Follows direction E (chat-e.html): one column, the page's colour from the cover, system faces only.
+   Three screens, switched by the bar at the very top, which is the mock's and not the app's:
+   Start (what it is about + how it should sound), a song in its three stages, and the references. */
+:root {
+  color-scheme: dark; --h: 196;
+  --bg: hsl(var(--h) 34% 9%); --glow: hsl(var(--h) 52% 22%); --card: hsl(var(--h) 26% 14% / .82); --line: hsl(var(--h) 22% 26%);
+  --ink: hsl(var(--h) 30% 96%); --dim: hsl(var(--h) 18% 72%); --faint: hsl(var(--h) 14% 52%);
+  --hot: hsl(calc(var(--h) + 150) 82% 64%); --on-hot: hsl(var(--h) 40% 8%);
+  --round: ui-rounded, 'SF Pro Rounded', 'Avenir Next', system-ui, sans-serif;
+  --text: 'Iowan Old Style', Charter, Georgia, serif;
+}
+* { box-sizing: border-box; }
+html { background: var(--bg); }
+body { margin: 0; min-height: 100vh; color: var(--ink); font: 16px/1.5 var(--round);
+  background: radial-gradient(120% 70% at 50% -10%, var(--glow), transparent 70%) fixed; }
+button, textarea, input { font: inherit; color: inherit; }
+button { background: none; border: 0; padding: 0; cursor: pointer; }
+:focus-visible { outline: 2px solid var(--hot); outline-offset: 2px; }
+p { margin: 0; }
+
+.mockbar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 8px 20px; background: #000; color: #bbb; font: 13px/1.4 ui-monospace, Menlo, monospace; }
+.mockbar button { padding: 3px 12px; border-radius: 6px; border: 1px solid #444; }
+.mockbar button[aria-pressed=true] { background: #eee; color: #000; border-color: #eee; }
+.mockbar span { margin-right: 8px; }
+.screen { display: none; } .screen.on { display: block; }
+
+.top { display: flex; align-items: center; gap: 14px; padding: 12px 20px; }
+.mark { font-weight: 700; margin-right: auto; }
+.ghost { display: inline-block; font-size: 14px; color: var(--dim); border: 1px solid var(--line); border-radius: 999px; padding: 5px 14px; white-space: nowrap; }
+.ghost:hover, .ghost[aria-pressed=true] { color: var(--ink); border-color: var(--dim); }
+.main { border-radius: 999px; background: var(--hot); color: var(--on-hot); font-weight: 600; font-size: 15px; padding: 6px 18px; }
+.badge { border: 1px solid currentColor; border-radius: 999px; padding: 4px 14px; color: var(--hot); font-size: 14px; }
+.col { max-width: 680px; margin: 0 auto; padding: 22px 20px 120px; display: grid; gap: 22px; }
+.card { background: var(--card); border-radius: 22px; padding: 18px 22px 14px; display: grid; gap: 14px; }
+.card-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; }
+.card-head b { font-weight: 700; } .card-head span { font-size: 14px; color: var(--faint); }
+.card-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.more { margin-left: auto; font-size: 14px; color: var(--faint); } .more::after { content: " ▾"; }
+.prose { font: 18px/1.55 var(--text); }
+.origin { color: var(--dim); font-size: 14px; }
+.hint { color: var(--faint); font-size: 14px; }
+.chips { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.chips > span { color: var(--faint); font-size: 14px; }
+.chip { font-size: 14px; color: var(--dim); background: var(--card); border-radius: 999px; padding: 5px 14px; }
+.chip:hover { color: var(--ink); } .chip[aria-pressed=true] { background: var(--hot); color: var(--on-hot); font-weight: 600; }
+.msg.me { justify-self: end; background: var(--hot); color: var(--on-hot); font-weight: 500; border-radius: 20px 20px 6px 20px; padding: 9px 16px; max-width: 82%; }
+.msg.ai { color: var(--dim); }
+
+/* Start */
+.ask { display: grid; gap: 18px; padding-top: 6vh; }
+.ask label { font: 600 26px/1.2 var(--round); }
+.ask label small { display: block; font: 400 15px/1.4 var(--round); color: var(--faint); margin-top: 4px; }
+.field { background: var(--card); border: 1px solid var(--line); border-radius: 24px; padding: 14px 20px; }
+.field textarea, .field input { width: 100%; background: none; border: 0; resize: none; font: 19px/1.5 var(--text); }
+.field textarea:focus, .field input:focus { outline: none; }
+.go { justify-self: end; font-size: 17px; padding: 9px 26px; }
+.lib { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 14px; }
+.tile { display: grid; gap: 6px; font-size: 14px; color: var(--dim); }
+.tile i { display: block; aspect-ratio: 1; border-radius: 14px; background: linear-gradient(135deg, hsl(var(--t) 50% 30%), hsl(calc(var(--t) + 40) 60% 16%)); }
+.tile.raw i { background: var(--card); border: 1px dashed var(--line); }
+.tile b { color: var(--ink); font-weight: 600; }
+h2 { font: 600 15px/1 var(--round); color: var(--faint); margin: 10px 0 -8px; }
+
+/* The song's three stages */
+.stages { position: sticky; top: 0; z-index: 2; backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px); padding: 10px 20px; }
+.stages ol { list-style: none; margin: 0 auto; padding: 0; max-width: 680px; display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; }
+.stage { border-top: 3px solid var(--line); padding-top: 6px; font-size: 13px; color: var(--faint); min-width: 0; }
+.stage b { display: block; font-size: 14px; color: var(--dim); }
+.stage.done { border-color: var(--dim); } .stage.done b { color: var(--ink); }
+.stage.now { border-color: var(--hot); } .stage.now b { color: var(--hot); }
+.stage span { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.finish { display: grid; gap: 16px; }
+.finish .row { display: grid; grid-template-columns: 74px 1fr; gap: 6px 14px; align-items: baseline; }
+.finish .row > span { color: var(--faint); font-size: 14px; }
+.cov { width: 132px; aspect-ratio: 1; border-radius: 14px; background: linear-gradient(135deg, hsl(215 55% 30%), hsl(250 60% 14%)); display: grid; place-items: end start; padding: 10px; font: 700 15px/1.1 var(--round); }
+.cov.wait { background: var(--card); border: 1px dashed var(--line); color: var(--faint); font-weight: 400; font-size: 13px; place-items: center; text-align: center; }
+.take { grid-template-columns: 1fr 48px; align-items: center; }
+.wave { display: flex; align-items: center; gap: 3px; height: 40px; } .wave i { flex: 1; background: var(--line); border-radius: 2px; }
+.play { width: 48px; height: 48px; border-radius: 50%; background: var(--ink); display: grid; place-items: center; }
+.play::before { content: ''; border-left: 14px solid var(--bg); border-top: 9px solid transparent; border-bottom: 9px solid transparent; margin-left: 4px; }
+.dock { position: fixed; left: 0; right: 0; bottom: 0; padding: 0 20px 16px; background: linear-gradient(transparent, var(--bg) 45%); }
+.dock-in { max-width: 680px; margin: 0 auto; display: grid; gap: 10px; }
+.box { display: flex; gap: 8px; align-items: center; background: var(--card); border: 1px solid var(--line); border-radius: 24px; padding: 8px 8px 8px 20px; color: var(--faint); }
+.box i { margin-left: auto; width: 40px; height: 40px; border-radius: 50%; background: var(--hot); }
+body[data-stage=record] [data-when=finish], body[data-stage=finish] [data-when=record] { display: none; }
+
+/* References */
+.ref { gap: 10px; }
+.ref .meta { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 13px; color: var(--faint); }
+.ref .meta b { color: var(--hot); font-weight: 500; }
+.ref .sum { font: 16px/1.5 var(--text); color: var(--dim); }
+.danger { color: var(--faint); font-size: 14px; padding: 5px 6px; }
+.search { display: flex; gap: 8px; align-items: center; }
+.search input { flex: 1; background: var(--card); border: 1px solid var(--line); border-radius: 999px; padding: 8px 18px; }
+@media (max-width: 640px) { .col { padding-inline: 14px; } .ask label { font-size: 22px; } .stage span { display: none; } }
+</style>
+
+<body data-stage="record">
+<div class="mockbar">
+  <span>mock</span>
+  <button data-screen="start" aria-pressed="true">Start</button>
+  <button data-screen="song" data-stage="record" aria-pressed="false">Song, recorded</button>
+  <button data-screen="song" data-stage="finish" aria-pressed="false">Song, finishing</button>
+  <button data-screen="refs" aria-pressed="false">References</button>
+</div>
+
+<!-- START: two questions, nothing about who releases it -->
+<section class="screen on" id="start">
+  <header class="top"><span class="mark">jamsession</span><button class="ghost">References</button></header>
+  <main class="col">
+    <div class="ask">
+      <label for="about">What is it about?</label>
+      <div class="field"><textarea id="about" rows="2" placeholder="One sentence is enough. For example: the last night train.">Der letzte Nachtzug nach Chur</textarea></div>
+
+      <label for="sound">How should it sound?<small>In your own words, or like a band, a song or a genre. Leave it empty and I pick something that fits.</small></label>
+      <div class="field"><input id="sound" placeholder="slow and warm · like Die Toten Hosen · bossa nova" value="like Die Toten Hosen"></div>
+      <div class="chips" role="group" aria-label="Pinned references and your artists">
+        <span>Pinned</span>
+        <button class="chip" aria-pressed="true">Die Toten Hosen</button>
+        <button class="chip" aria-pressed="false">Bossa am See</button>
+        <button class="chip" aria-pressed="false">Autobahn by Kraftwerk</button>
+        <span>Your artists</span>
+        <button class="chip" aria-pressed="false">like Fräulein Föhn</button>
+        <button class="chip" aria-pressed="false">like Nachtzug</button>
+      </div>
+      <button class="main go">Start the song</button>
+    </div>
+
+    <h2>Your songs</h2>
+    <div class="lib">
+      <div class="tile" style="--t:215"><i></i><b>Nachtzug nach Chur</b>Nachtzug</div>
+      <div class="tile" style="--t:20"><i></i><b>Oma Trudi wird neunzig</b>Fräulein Föhn</div>
+      <div class="tile raw"><i></i><b>Sonntagmorgen</b>not finished</div>
+    </div>
+    <p class="hint">A song without a cover is one that is not finished yet: the tile says so instead of showing a made-up picture.</p>
+  </main>
+</section>
+
+<!-- SONG: write, record, finish -->
+<section class="screen" id="song">
+  <header class="top"><span class="mark">jamsession</span><button class="ghost">New song</button></header>
+  <nav class="stages" aria-label="Where the song stands"><ol>
+    <li class="stage done"><b>1 Write</b><span>Lyrics v2 · punk rock, rough voice</span></li>
+    <li class="stage now" data-s="record"><b>2 Record</b><span>Recording 2, kept</span></li>
+    <li class="stage" data-s="finish"><b>3 Finish</b><span>title, artist, cover, download</span></li>
+  </ol></nav>
+  <main class="col">
+    <p class="msg me">Der letzte Nachtzug nach Chur, like Die Toten Hosen</p>
+
+    <article class="card">
+      <div class="card-head"><b>Reference</b><span>Die Toten Hosen</span></div>
+      <p class="prose">Fast, powerful German punk rock with loud guitars. A man sings in a rough, strong voice, and the choruses are made to be sung along by a crowd.</p>
+      <p class="origin">From what the model knows, the web was not searched.</p>
+      <div class="card-foot"><button class="main">Pin</button><button class="ghost">Search the web</button><button class="more">Details</button></div>
+    </article>
+
+    <article class="card">
+      <div class="card-head"><b>Lyrics</b><span>Version 2, 3 lines new</span></div>
+      <p class="prose">Gleis sieben, kurz nach elf<br>Der Kaffee kalt, die Stadt wird klein …</p>
+      <div class="card-foot"><span class="badge">Current</span><button class="more">Details</button></div>
+    </article>
+
+    <article class="card take">
+      <div><div class="card-head"><b>Recording</b><span>The best of 3 · sings all of the lyrics</span></div>
+        <div class="wave"><i style="height:30%"></i><i style="height:60%"></i><i style="height:90%"></i><i style="height:50%"></i><i style="height:75%"></i><i style="height:40%"></i><i style="height:85%"></i><i style="height:55%"></i><i style="height:70%"></i><i style="height:35%"></i><i style="height:65%"></i><i style="height:45%"></i></div></div>
+      <button class="play" aria-label="Play"></button>
+    </article>
+
+    <p class="msg ai" data-when="record">Recording 2 is kept. When the song is the way you want it, finish it: then it gets its title, its artist and its cover.</p>
+
+    <p class="msg me" data-when="finish">Finish the song</p>
+    <article class="card finish" data-when="finish">
+      <div class="card-head"><b>Finish</b><span>what makes it a finished piece</span></div>
+      <div class="row"><span>Title</span><div class="chips"><button class="chip" aria-pressed="true">Nachtzug nach Chur</button><button class="chip" aria-pressed="false">Gleis sieben</button><button class="chip" aria-pressed="false">Kurz nach elf</button></div></div>
+      <div class="row"><span>Artist</span><div class="chips"><button class="chip" aria-pressed="true">Nachtzug</button><button class="chip" aria-pressed="false">Fräulein Föhn</button><button class="chip" aria-pressed="false">Die Gleisarbeiter</button><button class="chip" aria-pressed="false">Letzte Verbindung</button></div></div>
+      <div class="row"><span>Album</span><div class="chips"><button class="chip" aria-pressed="true">none</button><button class="chip" aria-pressed="false">Fahrplanwechsel</button></div></div>
+      <div class="row"><span>Cover</span><div class="chips"><div class="cov">Nachtzug<br>nach Chur</div><div class="cov wait">two more<br>being painted</div></div></div>
+      <p class="hint">Tap to choose, or say it in your own words below. The cover is painted with the title and artist chosen here.</p>
+      <div class="card-foot"><button class="main">Download MP3</button><button class="ghost">Another cover</button></div>
+    </article>
+  </main>
+  <div class="dock"><div class="dock-in">
+    <div class="chips" data-when="record"><button class="chip" aria-pressed="true">Finish the song</button><button class="chip">Catchier chorus</button><button class="chip">Record again</button></div>
+    <div class="chips" data-when="finish"><button class="chip">Cover without lettering</button><button class="chip">Other artist names</button></div>
+    <div class="box">Say what should change<i></i></div>
+  </div></div>
+</section>
+
+<!-- REFERENCES: what was looked up once, kept for every song -->
+<section class="screen" id="refs">
+  <header class="top"><span class="mark">jamsession</span><button class="ghost">Back to start</button></header>
+  <main class="col">
+    <div class="ask" style="padding-top:2vh"><label>References<small>How artists, songs and genres sound, and the lyrics of songs you worked with. Looked up once, used by every song.</small></label></div>
+    <div class="search"><input placeholder="Find a reference" aria-label="Find a reference"></div>
+
+    <h2>Artists</h2>
+    <article class="card ref">
+      <div class="card-head"><b>Die Toten Hosen</b></div>
+      <p class="sum">Fast, powerful German punk rock with loud guitars. A rough, strong male voice, choruses to sing along.</p>
+      <p class="meta"><span>from what the model knows</span><span>used in 3 songs</span><span>last used 25 Dec</span></p>
+      <div class="card-foot"><span class="badge">Pinned</span><button class="ghost">Search the web</button><button class="danger">Delete</button><button class="more">Details</button></div>
+    </article>
+    <article class="card ref">
+      <div class="card-head"><b>Die Gleisarbeiter</b></div>
+      <p class="sum">Probably slow folk rock with a deep voice.</p>
+      <p class="meta"><b>a guess: the model does not know this well</b><span>used in 0 songs</span></p>
+      <div class="card-foot"><button class="main">Search the web</button><button class="ghost">Pin</button><button class="danger">Delete</button><button class="more">Details</button></div>
+    </article>
+
+    <h2>Songs</h2>
+    <article class="card ref">
+      <div class="card-head"><b>Autobahn by Kraftwerk</b></div>
+      <p class="sum">Steady, machine-like and bright: synthesizers over an even beat, a calm voice that half sings, half speaks.</p>
+      <p class="meta"><span>read up at wikipedia.org, allmusic.com</span><span>has the lyrics, from songtexte.com</span><span>used in 1 song</span></p>
+      <div class="card-foot"><span class="badge">Pinned</span><button class="ghost">Search again</button><button class="danger">Delete</button><button class="more">Details</button></div>
+    </article>
+    <article class="card ref">
+      <div class="card-head"><b>Über den Wolken by Reinhard Mey</b></div>
+      <p class="sum origin">Only the lyrics were looked up. How it sounds is written the first time a song asks for it.</p>
+      <p class="meta"><span>has the lyrics, from songtexte.com</span><span>used in 1 song</span></p>
+      <div class="card-foot"><button class="ghost">Pin</button><button class="danger">Delete</button><button class="more">Details</button></div>
+    </article>
+
+    <h2>Genres</h2>
+    <article class="card ref">
+      <div class="card-head"><b>Bossa am See</b></div>
+      <p class="sum">Soft and swaying: a quiet voice close to the ear, nylon guitar, a light shuffle.</p>
+      <p class="meta"><span>from what the model knows</span><span>used in 2 songs</span></p>
+      <div class="card-foot"><span class="badge">Pinned</span><button class="ghost">Search the web</button><button class="danger">Delete</button><button class="more">Details</button></div>
+    </article>
+    <p class="hint">"Details" shows the notes the writing model works from and, for a song, the lyrics that were kept. Nothing here is edited by hand: say what is wrong in a song's conversation, or search again.</p>
+  </main>
+</section>
+
+<script>
+// The mock's own switch between the screens; the app has none of this.
+for (const b of document.querySelectorAll('.mockbar button')) b.onclick = () => {
+  for (const o of document.querySelectorAll('.mockbar button')) o.setAttribute('aria-pressed', o === b);
+  for (const s of document.querySelectorAll('.screen')) s.classList.toggle('on', s.id === b.dataset.screen);
+  if (b.dataset.stage) {
+    document.body.dataset.stage = b.dataset.stage;
+    document.querySelector('[data-s=finish]').className = 'stage ' + (b.dataset.stage === 'finish' ? 'now' : '');
+    document.querySelector('[data-s=record]').className = 'stage ' + (b.dataset.stage === 'finish' ? 'done' : 'now');
+  }
+  scrollTo(0, 0);
+};
+for (const c of document.querySelectorAll('.chips')) c.onclick = (e) => {
+  const chip = e.target.closest('.chip'); if (!chip) return;
+  for (const o of c.querySelectorAll('.chip')) o.setAttribute('aria-pressed', o === chip);
+};
+</script>
+</body>
+</html>
