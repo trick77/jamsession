@@ -183,10 +183,14 @@ export const copy = {
     failed: "Das Cover hat nicht geklappt.",
     retryMessage: "Bitte das Cover nochmal versuchen.",
     misspelt: (read: string, lettering: string) =>
-      `Auf dem Bild steht «${read}» statt «${lettering}».`,
+      read
+        ? `Auf dem Bild steht «${read}» statt «${lettering}».`
+        : `Auf dem Bild fehlt die Schrift «${lettering}».`,
     fixLettering: "Schrift korrigieren",
     fixLetteringMessage: (read: string, lettering: string) =>
-      `Auf dem Cover steht «${read}» statt «${lettering}». Bitte die Schrift korrigieren.`,
+      read
+        ? `Auf dem Cover steht «${read}» statt «${lettering}». Bitte die Schrift korrigieren.`
+        : `Auf dem Cover fehlt die Schrift «${lettering}». Bitte ergänzen.`,
     titleChanged: "Titel hat sich geändert.",
     retitle: "Titel anpassen",
     retitleMessage: (title: string) =>

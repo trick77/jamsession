@@ -86,11 +86,14 @@ export function sameLettering(a: string, b: string): boolean {
   return plain(a) === plain(b);
 }
 
-// What the finished picture spells instead of what it should; null when it spells it right, spells nothing
-// that was read, or should spell nothing.
+// What the finished picture spells instead of what it should, "" when the writing is missing altogether (an
+// edit can wipe it); null when it spells it right, was never looked at, or should spell nothing.
 export function misspelt(cover: Cover): string | null {
-  if (!cover.lettering || !cover.read.trim()) return null;
-  return sameLettering(cover.lettering, cover.read) ? null : cover.read.trim();
+  if (!cover.lettering) return null;
+  const read = cover.read.trim();
+  // Nothing read is a finding only once the picture was looked at; the hue says that it was.
+  if (!read) return cover.hue >= 0 ? "" : null;
+  return sameLettering(cover.lettering, read) ? null : read;
 }
 
 // A page a style sheet names, as a link may show it: its host without "www.". Null for anything that is not a
