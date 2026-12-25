@@ -43,6 +43,7 @@ One family, one anatomy: what it is, the content, one main action, at most two s
 | Cover | image variants in a strip |
 | Recording | a take: play, running lyrics, why it was picked, rating |
 | Reference | how a named artist, song or genre sounds, where that comes from, "Search the web" |
+| Tune | a recording the song follows: its name, length and feel in plain words; "Record without it" |
 | Progress | work in progress, in plain words |
 | Note | a problem and one proposed fix |
 
@@ -65,6 +66,8 @@ once they were looked up. Asked for again, in whatever spelling, the kept refere
   ask first.
 - **Point, then say.** Tapping a lyric line or a moment in a take puts a marker into the composer ("Verse 2, line
   3"); then the user says what should happen to it. After each step at most three suggestions to tap.
+- **Drop a tune.** An audio file dropped anywhere on Start or on a song becomes the song's tune: recordings follow its
+  melody in the song's own style. The lyrics are the song's own.
 - **Consequences show.** Lyrics or style change → the take reads "no longer matches the lyrics" and offers "Record
   again". Title changes → the cover offers "Update the title".
 - **Variants.** Several takes are recorded; the best is shown with its reason in plain words ("sings all of the
@@ -78,9 +81,9 @@ once they were looked up. Asked for again, in whatever spelling, the kept refere
 
 The interface is English, and so is everything the app writes for the reader on a card; all fixed copy lives in one
 module. The conversation answers in the language of the person's message, and lyrics are in the language asked for.
-Fixed vocabulary: song, lyrics, style, **cover** (always the image, never a cover version), recording, artist,
-reference. No jargon outside "Details": not seed, BPM, LUFS, stems, render, prompt. A card says "rather slow, in a
-minor key"; "Details" says "84 BPM, A minor".
+Fixed vocabulary: song, lyrics, style, **cover** (always the image, never a cover version), **tune** (a dropped
+recording whose melody the song follows), recording, artist, reference. No jargon outside "Details": not seed, BPM,
+LUFS, stems, render, prompt. A card says "rather slow, in a minor key"; "Details" says "84 BPM, A minor".
 
 ## Look
 
