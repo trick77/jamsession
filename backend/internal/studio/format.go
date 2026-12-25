@@ -187,7 +187,7 @@ var (
 )
 
 var (
-	leadingTag = regexp.MustCompile(`^(\[[^\[\]]+\])\s*(.+)$`)
+	leadingTag  = regexp.MustCompile(`^(\[[^\[\]]+\])\s*(.+)$`)
 	sectionName = regexp.MustCompile(`(?i)^(intro|verse|pre-?chorus|chorus|post-?chorus|bridge|breakdown|interlude|hook|refrain|outro|final chorus|instrumental break|instrumental|guitar solo|solo)( \d+)?$`)
 	tagDash     = regexp.MustCompile(`\s*(?:[–—:]|\s-\s?|\s?-\s)\s*`)
 )

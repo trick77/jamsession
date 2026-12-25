@@ -310,10 +310,10 @@ type rig struct {
 	through Store
 	o       Options
 	w       *fakeWorker
-	n    *counter
-	dir  string
-	q    *Queue
-	song store.Song
+	n       *counter
+	dir     string
+	q       *Queue
+	song    store.Song
 	// lyrics and style are the song's versions to record from.
 	lyrics store.Lyrics
 	style  store.Style
