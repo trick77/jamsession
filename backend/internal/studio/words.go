@@ -40,8 +40,9 @@ comes back is the [Chorus]. Write a chorus out every time it is sung. Nothing th
 is not sung: no chords, no "x2", no credits, no annotations.
 
 "name" is the song with who it is by ("Autobahn by Kraftwerk"), "title" the
-song's own name alone ("Autobahn"). "language" is the
-two-letter code of the language the words are in. "source" is the address of the
+song's own name alone ("Autobahn"). ` + officialSpelling + `
+
+"language" is the two-letter code of the language the words are in. "source" is the address of the
 page you copied from, character for character.
 
 ` + jsonOnly + `

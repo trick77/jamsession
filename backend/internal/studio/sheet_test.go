@@ -143,6 +143,24 @@ func TestStyleSheet_withoutPages(t *testing.T) {
 	}
 }
 
+// The query comes back with its capitals put right; other words than were asked are not what was asked.
+func TestStyleSheet_asked(t *testing.T) {
+	for asked, want := range map[string]string{
+		"Toten Hosen":     "Toten Hosen",
+		"Die Toten Hosen": "toten hosen",
+		"":                "toten hosen",
+	} {
+		s, _, _ := newStudio(sheetAnswer(t, map[string]any{"kind": "artist", "name": "", "asked": asked}))
+		sh, err := s.StyleSheet(t.Context(), SheetRequest{Query: "toten hosen"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if sh.Asked != want || sh.Name != want {
+			t.Errorf("asked %q: %q, name %q, want %q", asked, sh.Asked, sh.Name, want)
+		}
+	}
+}
+
 // What the sheet describes and how well the model knows it is the model's to say; a model that does not say how
 // well counts as guessing, and a kind there is none of is no kind.
 func TestStyleSheet_kindAndKnown(t *testing.T) {

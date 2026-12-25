@@ -42,8 +42,10 @@ type Sheet struct {
 	// not say. It need not be what was asked for: a song the model does not know by an artist it does is described
 	// as the artist.
 	Kind string
-	// Name is what the sheet describes, as the reader would say it.
+	// Name is what the sheet describes, spelled the way it officially is.
 	Name string
+	// Asked is the query with its capitals put right; the query itself where the model changed more than that.
+	Asked string
 	// Known says the model could describe the very thing that was named, and did not guess from its name. A model
 	// that does not say counts as guessing.
 	Known bool
@@ -69,6 +71,7 @@ func (s *Studio) StyleSheet(ctx context.Context, req SheetRequest) (Sheet, error
 		var a struct {
 			Kind    string   `json:"kind"`
 			Name    string   `json:"name"`
+			Asked   string   `json:"asked"`
 			Names   []string `json:"names"`
 			Known   *bool    `json:"known"`
 			Summary text     `json:"summary"`
@@ -78,9 +81,13 @@ func (s *Studio) StyleSheet(ctx context.Context, req SheetRequest) (Sheet, error
 		if err := decode(raw, &a); err != nil {
 			return err
 		}
+		asked := cleanName(a.Asked)
+		if store.SheetKey(asked) != store.SheetKey(query) {
+			asked = query
+		}
 		name := cleanName(a.Name)
 		if name == "" {
-			name = query
+			name = asked
 		}
 		summary := oneLine(stripPictographs(string(a.Summary)))
 		if summary == "" {
@@ -105,6 +112,7 @@ func (s *Studio) StyleSheet(ctx context.Context, req SheetRequest) (Sheet, error
 		out = Sheet{
 			Kind:    kind,
 			Name:    name,
+			Asked:   asked,
 			Known:   a.Known != nil && *a.Known,
 			Summary: summary,
 			Traits:  shorten(traits, traitsMax),

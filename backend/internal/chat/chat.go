@@ -36,6 +36,7 @@ type Store interface {
 	AddSheetAlias(ctx context.Context, id, key string) error
 	UseSheet(ctx context.Context, id string) error
 	RewriteSheet(ctx context.Context, sh store.Sheet) error
+	RenameSheet(ctx context.Context, id, name string) error
 	SetSheetLyrics(ctx context.Context, id, lyrics, language, source string) error
 	Thread(ctx context.Context, songID string) (store.Thread, error)
 	AddItem(ctx context.Context, it store.Item) (store.Item, error)

@@ -11,12 +11,12 @@ import (
 // Prompt versions, recorded with every call so that results can later be compared by the prompt that made them.
 // Bump one whenever its prompt changes in substance.
 const (
-	PromptDraft  = "draft-3"
+	PromptDraft  = "draft-4"
 	PromptLyrics = "lyrics-3"
-	PromptStyle  = "style-3"
-	PromptNames  = "names-3"
-	PromptSheet  = "sheet-2"
-	PromptWords  = "words-1"
+	PromptStyle  = "style-4"
+	PromptNames  = "names-4"
+	PromptSheet  = "sheet-3"
+	PromptWords  = "words-2"
 	PromptCover  = "cover-2"
 	PromptLook   = "look-1"
 	PromptArtist = "artist-2"
@@ -164,7 +164,7 @@ const lyricFormat = `HOW THE LYRICS ARE LAID OUT. The music model sings exactly 
 - German lyrics use Swiss spelling: "ss", never the sharp s.`
 
 // captionRules is how the music model wants the sound described.
-const captionRules = `THE STYLE has two texts and four values.
+const captionRules = `THE STYLE has two texts, four values and a genre.
 
 "caption" is for the MUSIC MODEL. English, whatever the song's language. Say what
 a listener would hear, as one short paragraph or a comma-separated list, 150 to
@@ -206,7 +206,11 @@ settles it; otherwise 0 or "" and the music model decides:
   about 174).
 - "keyscale": the key, spelled exactly like "A minor", "F# minor", "B♭ major".
 - "beats": beats per bar, 3, 4 or 6 (3 for a waltz).
-- "seconds": the length in seconds, 30 to 600, only when a length was asked for.`
+- "seconds": the length in seconds, 30 to 600, only when a length was asked for.
+
+"genre" files the song in a music library: ONE common genre name in English, 1 to 3
+words, each starting with a capital ("Punk Rock", "Bossa Nova", "Synthwave"). Always
+set, and the genre the caption opens with. Never an artist's name.`
 
 const exclusionRules = `EXCLUSIONS are things this song must never have. They bind everything you write:
 - In the caption and in the arrangement notes of the section tags they NEVER
@@ -267,7 +271,7 @@ list of titles already taken.
 ` + exclusionRules + `
 
 ` + jsonOnly + `
-{"titles":["...","...","..."],"language":"..","lyrics":"...","summary":"...","caption":"...","bpm":0,"keyscale":"","beats":0,"seconds":0,"avoid":[]}`
+{"titles":["...","...","..."],"language":"..","lyrics":"...","summary":"...","caption":"...","genre":"...","bpm":0,"keyscale":"","beats":0,"seconds":0,"avoid":[]}`
 
 const lyricsSystem = `You revise the lyrics of a song. You are given the current lyrics, how the song
 sounds, and an instruction; sometimes lines are marked, and then the instruction is
@@ -336,7 +340,7 @@ change stays within it unless the instruction leads away from it.
 ` + exclusionRules + `
 
 ` + jsonOnly + `
-{"summary":"...","caption":"...","bpm":0,"keyscale":"","beats":0,"seconds":0,"avoid":[]}`
+{"summary":"...","caption":"...","genre":"...","bpm":0,"keyscale":"","beats":0,"seconds":0,"avoid":[]}`
 
 // nameCraft holds names to the same standard as the lyrics: taken from this song's own world, never from the
 // stock a language model reaches for first.
@@ -351,8 +355,20 @@ const nameCraft = `NAMING RULES
 - NO THESIS. A name states nothing about life; it points at something.
 - SAYABLE. Someone must be able to say it to a friend without spelling it.
   No punctuation tricks, no numbers standing in for letters, no quotes, no emoji.
-- Title Case in English; in German the normal spelling of a title, Swiss
-  spelling ("ss", never the sharp s).`
+- CAPITALS AS ON A RECORD SLEEVE. An English title is in Title Case: every word but
+  the small ones inside it (a, the, and, of, in, to, for) starts with a capital. A
+  title in another language follows that language: in German the first word and
+  every noun ("Tage wie diese"), Swiss spelling ("ss", never the sharp s). An
+  artist's name starts every word with a capital, small words inside it aside
+  ("Die Toten Hosen"). Never all in lowercase, never all in capitals.`
+
+// officialSpelling is how the name of an artist, a song or an album that exists is written. People type names in
+// lowercase and in part; what is kept and shown is the real one.
+const officialSpelling = `Write artist, song
+and album names the way they officially appear on the record, whatever way the
+person typed them: "toten hosen" is "Die Toten Hosen", "tage wie diese" is "Tage
+wie diese", "highway to hell" is "Highway to Hell". Lowercase stays only where the
+artist writes it so themselves ("alt-J").`
 
 const namesSystem = `You suggest names for a song, for a person with no music experience who will pick one
 by tapping it. You are given the lyrics, how the song sounds, what to name, and
@@ -429,7 +445,7 @@ func artistBlock(label, text string) string {
 
 func styleBlock(st store.Style) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "caption: %s\nsummary: %s\n", orNone(st.Caption), orNone(st.Summary))
+	fmt.Fprintf(&b, "caption: %s\nsummary: %s\ngenre: %s\n", orNone(st.Caption), orNone(st.Summary), orNone(st.Genre))
 	fmt.Fprintf(&b, "bpm: %d\nkeyscale: %q\nbeats: %d\nseconds: %d", st.BPM, st.Keyscale, st.Beats, st.Seconds)
 	return b.String()
 }
@@ -517,9 +533,11 @@ sound like.
 
 "kind" is what the sheet describes: "song", "artist" or "genre".
 
-"name" is what the sheet describes, as the person would say it: a song with who it
-is by ("Autobahn by Kraftwerk"), the artist alone, or the genre. Correct an obvious
-misspelling, add nothing else.
+"name" is what the sheet describes: a song with who it is by ("Autobahn by
+Kraftwerk"), the artist alone, or the genre ("Bossa Nova"). ` + officialSpelling + `
+
+"asked" is what the person named, the same words and none added, only with
+capitals and spelling put right: "toten hosen" is "Toten Hosen".
 
 "names" lists EVERY proper name involved: the artist or band, the song, its album,
 members, producers, labels. For a genre it is empty.
@@ -548,7 +566,7 @@ character for character, best first, at most 4. Empty when you wrote from what y
 know. Never an address that is not among the pages.
 
 ` + jsonOnly + `
-{"kind":"song","name":"...","names":["..."],"known":true,"summary":"...","traits":"...","sources":["https://..."]}`
+{"kind":"song","name":"...","asked":"...","names":["..."],"known":true,"summary":"...","traits":"...","sources":["https://..."]}`
 
 func sheetUser(query string, results []api.SearchResult) string {
 	var b strings.Builder

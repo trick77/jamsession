@@ -51,6 +51,7 @@ func TestSheets(t *testing.T) {
 		"SaveSheet":      s.SaveSheet(ctx, "nope", true),
 		"UseSheet":       s.UseSheet(ctx, "nope"),
 		"RewriteSheet":   s.RewriteSheet(ctx, Sheet{ID: "nope"}),
+		"RenameSheet":    s.RenameSheet(ctx, "nope", "x"),
 		"SetSheetLyrics": s.SetSheetLyrics(ctx, "nope", "la", "de", ""),
 		"AddSheetAlias":  s.AddSheetAlias(ctx, "nope", "x"),
 		"DeleteSheet":    s.DeleteSheet(ctx, "nope"),
@@ -192,6 +193,18 @@ func TestSheets_foundAgain(t *testing.T) {
 }
 
 // What a reference says can be written again and its song's words kept; deleting it lets go of what named it.
+func TestRenameSheet(t *testing.T) {
+	s := open(t)
+	ctx := t.Context()
+	sh := must[Sheet](t)(s.AddSheet(ctx, Sheet{Kind: SheetArtist, Name: "toten hosen", Summary: "s", Traits: "t", Aliases: []string{"dth", "die toten hosen"}}))
+	check(t, s.RenameSheet(ctx, sh.ID, "Die Toten Hosen"))
+	got := must[Sheet](t)(s.Sheet(ctx, sh.ID))
+	// The old name leads here still, and the new one is no longer a mere alias.
+	if got.Name != "Die Toten Hosen" || got.Key != "die toten hosen" || !slices.Equal(got.Aliases, []string{"dth", "toten hosen"}) {
+		t.Errorf("renamed: %#v", got)
+	}
+}
+
 func TestSheets_rewriteLyricsDelete(t *testing.T) {
 	s := open(t)
 	clock(s)
