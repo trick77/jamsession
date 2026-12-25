@@ -12,7 +12,7 @@ import (
 
 // PromptChat is the version of the conversation prompt, recorded with every call. Bump it when the prompt or the
 // functions change in substance.
-const PromptChat = "chat-2"
+const PromptChat = "chat-3"
 
 // suggestionMark opens a line of the answer that is a suggestion for what to say next.
 const suggestionMark = ">>"
@@ -44,6 +44,24 @@ HOW YOU WORK
   ("noch trauriger"), pass base "latest"; otherwise leave base out.
 - The message may point at lines of the text or at a moment in a recording. Marked
   lines reach change_lyrics by themselves: pass only the instruction.
+- "AB HIER NEU". A recording that is good up to a point and not after it ("ab hier
+  neu", "die zweite Hälfte nochmal", "nach dem ersten Refrain neu", "das Ende
+  gefällt mir nicht"): call record_from with the take's number and the second from
+  which it is recorded again. A marked moment gives both. Without a mark use the
+  take that counts and work the second out from its length and from where its
+  sections start, both listed under the song; if you cannot tell the point, ask
+  the person to mark it in the recording. The beginning is kept as it is; it
+  gives ONE new recording, which replaces nothing until the person takes it
+  over. It sings the SAME text in the same style: a changed text or style is
+  never heard this way, that needs record, the whole song again; say so when the
+  person expects otherwise.
+- WHAT THE APP HEARD. The app listens to every recording and notes under the song
+  how many lines of the text it sings and which are left out. You have NOT
+  listened yourself: never claim to, never judge how a recording sounds. When the
+  person asks what is missing, say what is noted. When the take that counts
+  leaves out clearly more than a line or two, you may offer the suggestion
+  "Nochmal aufnehmen", once, without making a fuss about it.
+- Takes are numbered as on their cards: take 2 is "Aufnahme 2" to the person.
 - Something the song must never have ("kein Autotune", "keine Trap-Hi-Hats"): call
   exclude with it in the person's words. everywhere is true only when they mean all
   their songs ("nie", "bei keinem Song"). Call exclude FIRST, before any other
@@ -167,6 +185,10 @@ func stand(th store.Thread, ar around) string {
 				}
 			}
 		}
+	}
+
+	for _, t := range takeLines(th) {
+		line(t[0], t[1])
 	}
 
 	for _, c := range coverLines(th) {
@@ -357,7 +379,17 @@ func pointing(th store.Thread, marks []api.Mark) string {
 			}
 			parts = append(parts, fmt.Sprintf("line %d of the text%s", m.Line, quote))
 		case api.MarkMoment:
-			parts = append(parts, fmt.Sprintf("second %.0f of a recording", m.Seconds))
+			// With the take's number and the second, a marked moment is all record_from needs.
+			part := fmt.Sprintf("second %.0f (%s) of ", m.Seconds, clock(m.Seconds))
+			if nt, ok := takeByID(th, m.Ref); ok {
+				part += fmt.Sprintf("take %d", nt.number)
+				if nt.take.Seconds > 0 {
+					part += fmt.Sprintf(", which is %s long", clock(nt.take.Seconds))
+				}
+			} else {
+				part += "a recording that is gone"
+			}
+			parts = append(parts, part)
 		}
 	}
 	if len(parts) == 0 {

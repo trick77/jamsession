@@ -521,6 +521,8 @@ func (a *App) download(w http.ResponseWriter, r *http.Request) {
 		}
 		t.Lyrics, t.Language = plainLyrics(lyrics.Body), language3(lyrics.Language)
 	}
+	// Where the take was listened to, the lines it sings carry their times.
+	t.Synced = timedLyrics(take.Lines)
 	// Tagged into memory first (a take is some megabytes): a tagger that fails halfway must not have sent half a
 	// file under a 200.
 	var buf bytes.Buffer

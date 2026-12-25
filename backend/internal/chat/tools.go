@@ -23,6 +23,7 @@ const (
 	toolSetTitle        = "set_title"
 	toolSetArtist       = "set_artist"
 	toolRecord          = "record"
+	toolRecordFrom      = "record_from"
 	toolExclude         = "exclude"
 	toolRemoveExclusion = "remove_exclusion"
 	toolLookUpStyle     = "look_up_style"
@@ -163,6 +164,20 @@ var tools = []llmwire.Tool{
 		}),
 	},
 	{
+		Name: toolRecordFrom,
+		Description: `"Ab hier neu": keep a finished take up to a point and record the rest of it again, as one ` +
+			"new take with the same text and style as that take. Its card shows the progress. The new take " +
+			"replaces nothing until the person takes it over. Not for a changed text or style: that is record.",
+		Parameters: object([]string{"take", "seconds"}, map[string]any{
+			"take": map[string]any{"type": "integer", "minimum": 1,
+				"description": `The take's number as the person sees it ("Aufnahme 2" is 2), as given with the ` +
+					"marked moment or under the song."},
+			"seconds": map[string]any{"type": "number",
+				"description": "The point in the take, in seconds from its start, from which it is recorded again; " +
+					"everything before it is kept."},
+		}),
+	},
+	{
 		Name:        toolExclude,
 		Description: "Remember something the song must never have. Holds for every version written from now on.",
 		Parameters: object([]string{"text"}, map[string]any{
@@ -285,6 +300,12 @@ func (t *turn) run(call llmwire.ToolCall) (string, error) {
 			return bad, nil
 		}
 		return t.record(a.Count)
+	case toolRecordFrom:
+		var a recordFromArgs
+		if !parse(&a) {
+			return bad, nil
+		}
+		return t.recordFrom(a)
 	case toolExclude:
 		var a struct {
 			Text       string `json:"text"`

@@ -2,6 +2,7 @@ package app
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -97,6 +98,11 @@ type fakeRecorder struct {
 }
 
 func (f *fakeRecorder) Record(context.Context, string, string, string, int) (string, error) {
+	return "", errors.New("not used by the HTTP layer")
+}
+
+// A retake goes through the conversation, never through a route.
+func (f *fakeRecorder) Retake(context.Context, string, string, float64, int) (string, error) {
 	return "", errors.New("not used by the HTTP layer")
 }
 
@@ -1055,6 +1061,10 @@ func TestDownload(t *testing.T) {
 	if got := w.Header().Get("Content-Type"); got != "audio/mpeg" {
 		t.Errorf("Content-Type %q", got)
 	}
+	// A take nobody listened to has no times to give.
+	if got := r.tagger.got.Synced; got != nil {
+		t.Errorf("timed lyrics %+v for a take without lines", got)
+	}
 	if got := w.Header().Get("Content-Length"); got != "17" {
 		t.Errorf("Content-Length %q, want the tagged file's 17", got)
 	}
@@ -1065,6 +1075,56 @@ func TestDownload(t *testing.T) {
 
 	r.want(r.do(http.MethodGet, "/api/takes/"+s.rec.Takes[1].ID+"/download", nil), http.StatusNotFound)
 	r.want(r.do(http.MethodGet, "/api/takes/nope/download", nil), http.StatusNotFound)
+}
+
+func TestDownload_TimedLyrics(t *testing.T) {
+	r := newRig(t)
+	s := r.newSong("Die Weichen", "Nachtzug")
+	take := s.rec.Takes[0]
+	lines := []store.Line{
+		{Index: 1, Text: "Der Zug rollt an", Section: "verse", State: store.LineSure, Start: 12.3456, End: 15},
+		{Index: 2, Text: "und keiner steigt aus", Section: "verse", State: store.LineUnsung},
+		// Sung before the line above it in the text: the times decide the order.
+		{Index: 5, Text: "Nachtzug", Section: "chorus", State: store.LineUnsure, Start: 41, End: 44},
+		{Index: 4, Text: "(Nachtzug)", Section: "chorus", Backing: true, State: store.LineSure, Start: 20.5, End: 22},
+		{Index: 6, Text: "ooh", Section: "chorus", Backing: true, State: store.LineSure, Start: 44.0004, End: 45},
+	}
+	if err := r.st.SetLines(t.Context(), take.ID, lines, 0.8, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	r.want(r.do(http.MethodGet, "/api/takes/"+take.ID+"/download", nil), http.StatusOK)
+	want := []tags.Synced{
+		{Text: "Der Zug rollt an", Millis: 12346},
+		{Text: "\n(Nachtzug)", Millis: 20500},
+		{Text: "\nNachtzug", Millis: 41000},
+		{Text: "\n(ooh)", Millis: 44000},
+	}
+	if got := r.tagger.got.Synced; !slices.Equal(got, want) {
+		t.Errorf("timed lyrics\n got %#v\nwant %#v", got, want)
+	}
+	// The line the take does not sing is still part of the text.
+	if got, want := r.tagger.got.Lyrics, "Der Zug rollt an\nund keiner steigt aus\n\nNachtzug"; got != want {
+		t.Errorf("lyrics %q, want the whole text %q", got, want)
+	}
+
+	// Through the real tagger the times arrive as a SYLT frame.
+	r.app.Tag = tags.Write
+	w := r.do(http.MethodGet, "/api/takes/"+take.ID+"/download", nil)
+	r.want(w, http.StatusOK)
+	if body := w.Body.Bytes(); !bytes.Contains(body, []byte("SYLT")) || !bytes.HasSuffix(body, []byte(s.audio)) {
+		t.Errorf("the tagged file has no SYLT frame or lost its audio: %d bytes", len(body))
+	}
+
+	// Lines that are all unsung give no frame at all.
+	if err := r.st.SetLines(t.Context(), take.ID, lines[1:2], 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	w = r.do(http.MethodGet, "/api/takes/"+take.ID+"/download", nil)
+	r.want(w, http.StatusOK)
+	if bytes.Contains(w.Body.Bytes(), []byte("SYLT")) {
+		t.Error("a SYLT frame for a take that sings no line")
+	}
 }
 
 func TestDownload_UntitledInstrumental(t *testing.T) {

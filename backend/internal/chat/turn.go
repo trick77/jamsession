@@ -33,7 +33,8 @@ type turn struct {
 	job    job
 
 	// acted is set once a function changed something, wrote is set by write_song, recorded by a recording
-	// started, painted by a cover started: each of the latter three happens once per turn at most.
+	// started (whole or from a point on), painted by a cover started: each of the latter three happens once per
+	// turn at most.
 	acted    bool
 	wrote    bool
 	recorded bool
