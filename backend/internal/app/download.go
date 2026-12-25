@@ -1,8 +1,14 @@
 package app
 
 import (
+	"cmp"
+	"math"
+	"slices"
 	"strings"
 	"unicode"
+
+	"github.com/trick77/jamsession/backend/internal/store"
+	"github.com/trick77/jamsession/backend/internal/tags"
 )
 
 // fallbackName names a download of a song that has neither a title nor an artist yet.
@@ -26,6 +32,35 @@ func plainLyrics(body string) string {
 		out = append(out, line)
 	}
 	return strings.TrimSpace(strings.Join(out, "\n"))
+}
+
+// timedLyrics is what the listening heard of a take as a player scrolls it: one fragment per line that is sung, at
+// the moment it starts. Lines the take does not sing have no time and are left out; the plain lyrics keep them.
+// nil when no line has a time.
+func timedLyrics(lines []store.Line) []tags.Synced {
+	sung := make([]store.Line, 0, len(lines))
+	for _, l := range lines {
+		if (l.State == store.LineSure || l.State == store.LineUnsure) && strings.TrimSpace(l.Text) != "" {
+			sung = append(sung, l)
+		}
+	}
+	// The lines come in the order of the text; a take may sing them in another. Stable: lines sharing a start
+	// keep the text's order.
+	slices.SortStableFunc(sung, func(a, b store.Line) int { return cmp.Compare(a.Start, b.Start) })
+	var out []tags.Synced
+	for _, l := range sung {
+		text := strings.TrimSpace(l.Text)
+		// A backing line reads as one in a player too.
+		if l.Backing && !strings.HasPrefix(text, "(") {
+			text = "(" + text + ")"
+		}
+		if len(out) > 0 {
+			text = "\n" + text
+		}
+		ms := math.Round(max(l.Start, 0) * 1000)
+		out = append(out, tags.Synced{Text: text, Millis: uint32(min(ms, math.MaxUint32))})
+	}
+	return out
 }
 
 // iso3 maps the two-letter codes lyrics carry to the three-letter ones an ID3 tag wants.

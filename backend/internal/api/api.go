@@ -15,7 +15,7 @@
 //	POST   /api/takes/{id}/rating          Rating → 204
 //	GET    /api/takes/{id}/audio           the take's MP3, with Range support
 //	GET    /api/takes/{id}/download        the same file as an attachment, tagged (title, artist, album, lyrics,
-//	                                       cover)
+//	                                       sung lines with times, cover)
 //	GET    /api/covers/{id}/image          the cover's picture; it never changes, so it may be cached for good
 //	GET    /api/artists                    → []store.Artist
 //	GET    /api/artists/{id}               → store.ArtistPage

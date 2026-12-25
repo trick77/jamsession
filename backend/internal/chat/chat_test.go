@@ -238,10 +238,32 @@ type recorded struct {
 	count                     int
 }
 
+type retaken struct {
+	songID, takeID string
+	seconds        float64
+	count          int
+}
+
 type fakeRecorder struct {
-	mu    sync.Mutex
-	calls []recorded
-	err   error
+	mu      sync.Mutex
+	calls   []recorded
+	retakes []retaken
+	err     error
+	// model is the music model the worker reports; empty while it is away.
+	model string
+}
+
+func (f *fakeRecorder) Retake(_ context.Context, songID, takeID string, seconds float64, count int) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.retakes = append(f.retakes, retaken{songID, takeID, seconds, count})
+	return "rec2", f.err
+}
+
+func (f *fakeRecorder) retaken() []retaken {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.retakes)
 }
 
 func (f *fakeRecorder) Record(_ context.Context, songID, lyricsID, styleID string, count int) (string, error) {
@@ -252,7 +274,12 @@ func (f *fakeRecorder) Record(_ context.Context, songID, lyricsID, styleID strin
 }
 
 func (f *fakeRecorder) Cancel(context.Context, string) error { return nil }
-func (f *fakeRecorder) Status(context.Context) api.Status    { return api.Status{} }
+func (f *fakeRecorder) Status(context.Context) api.Status {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return api.Status{Model: f.model}
+}
+
 func (f *fakeRecorder) recordings() []recorded {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -672,7 +699,7 @@ func TestLaterChangeDoesNotCount(t *testing.T) {
 	}
 	req := e.llm.requests()[0]
 	if msg := req.Messages[len(req.Messages)-1].Text; !strings.Contains(msg, `line 2 of the text: "Ich steh im Regen da"`) ||
-		!strings.Contains(msg, "second 42 of a recording") {
+		!strings.Contains(msg, "second 42 (0:42) of a recording that is gone") {
 		t.Errorf("the model is not told what the message points at:\n%s", msg)
 	}
 	if res := toolResults(e.llm.requests()[1]); len(res) != 2 || !strings.Contains(res[0], "does NOT count yet") || !strings.Contains(res[1], "does NOT count yet") {
@@ -788,8 +815,8 @@ func TestToolSchemas(t *testing.T) {
 			}
 		}
 	}
-	if len(seen) != 13 {
-		t.Errorf("%d functions checked, want all 13", len(seen))
+	if len(seen) != 14 {
+		t.Errorf("%d functions checked, want all 14", len(seen))
 	}
 	// The function without a required argument is the one that was sent with "required": null.
 	if raw, _ := json.Marshal(object(nil, map[string]any{})); strings.Contains(string(raw), "required") {
@@ -1192,7 +1219,8 @@ func TestOneAnswerPerSong(t *testing.T) {
 	reqs := e.llm.requests()
 	// The first answer was written without the message that arrived after its own.
 	for _, m := range reqs[0].Messages {
-		if strings.Contains(m.Text, "zweite") {
+		// The rules are no part of the conversation, and have the word in an example.
+		if m.Role != llmwire.RoleSystem && strings.Contains(m.Text, "zweite") {
 			t.Errorf("the first answer saw the later message: %q", m.Text)
 		}
 	}
