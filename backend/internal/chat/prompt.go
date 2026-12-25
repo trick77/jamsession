@@ -253,6 +253,17 @@ func coverLines(th store.Thread) [][2]string {
 	default:
 		out = append(out, [2]string{"Cover", "none yet"})
 	}
+	// With more than one picture the person may mean any of them ("das erste", "das ohne Mond").
+	if there := paintedCovers(th); len(there) > 1 {
+		parts := make([]string, len(there))
+		for i, c := range there {
+			parts[i] = fmt.Sprintf("%d: %s", i+1, orNone(c.Summary))
+			if c.ID == th.Song.CoverID {
+				parts[i] += " (counts)"
+			}
+		}
+		out = append(out, [2]string{"All covers, oldest first", strings.Join(parts, " | ")})
+	}
 	if hasCur && hasLast && last.ID != cur.ID {
 		if pending(last) {
 			out = append(out, [2]string{"Newer cover", "being made"})

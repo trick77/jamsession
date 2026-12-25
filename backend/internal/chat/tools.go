@@ -126,6 +126,8 @@ var tools = []llmwire.Tool{
 		Description: "Change the cover there is, keeping the rest of the picture. Its card shows the progress.",
 		Parameters: object([]string{"instruction"}, map[string]any{
 			"instruction": str("What should change about the picture, in the person's words."),
+			"cover": map[string]any{"type": "integer", "description": "Only when the person means another picture " +
+				`than the one that counts ("das erste Cover", "das ohne Mond"): its number in the list of covers.`},
 		}),
 	},
 	{
@@ -257,11 +259,12 @@ func (t *turn) run(call llmwire.ToolCall) (string, error) {
 	case toolChangeCover:
 		var a struct {
 			Instruction string `json:"instruction"`
+			Cover       int    `json:"cover"`
 		}
 		if !parse(&a) || strings.TrimSpace(a.Instruction) == "" {
 			return refusal("no change to the cover given"), nil
 		}
-		return t.changeCover(strings.TrimSpace(a.Instruction))
+		return t.changeCover(strings.TrimSpace(a.Instruction), a.Cover)
 	case toolSetArtist:
 		var a struct {
 			Name string `json:"name"`
@@ -917,8 +920,20 @@ func writing(lettering string) string {
 	return fmt.Sprintf("It spells %q.", lettering)
 }
 
-// changeCover has the cover that counts, or else the newest finished one, painted again with a change.
-func (t *turn) changeCover(instruction string) (string, error) {
+// paintedCovers are the covers there is a picture of, oldest first: the order in which the model counts them.
+func paintedCovers(th store.Thread) []store.Cover {
+	var out []store.Cover
+	for _, c := range th.Covers {
+		if c.Status == store.CoverDone && c.HasImage {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// changeCover has a cover painted again with a change: the numbered one, else the one that counts, or else the
+// newest finished one.
+func (t *turn) changeCover(instruction string, number int) (string, error) {
 	if t.c.paint == nil {
 		return noCovers(), nil
 	}
@@ -931,6 +946,13 @@ func (t *turn) changeCover(instruction string) (string, error) {
 	}
 	finished := func(c store.Cover) bool { return c.Status == store.CoverDone && c.HasImage }
 	base, ok := coverByID(th, th.Song.CoverID)
+	if number != 0 {
+		there := paintedCovers(th)
+		if number < 1 || number > len(there) {
+			return refusal("there is no cover %d; the song has %d", number, len(there)), nil
+		}
+		base, ok = there[number-1], true
+	}
 	if !ok || !finished(base) {
 		ok = false
 		for i := len(th.Covers) - 1; i >= 0 && !ok; i-- {
