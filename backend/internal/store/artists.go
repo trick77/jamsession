@@ -36,12 +36,11 @@ func (s *Store) Artists(ctx context.Context) ([]Artist, error) {
 func (s *Store) UpdateArtist(ctx context.Context, a Artist) error {
 	name := strings.TrimSpace(a.Name)
 	return s.tx(ctx, func(tx *sql.Tx) error {
-		var taken bool
-		err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM artists WHERE name = ? COLLATE NOCASE AND id <> ?)`,
-			name, a.ID).Scan(&taken)
+		others, err := collect(ctx, tx, scanNamed, `SELECT id, name FROM artists WHERE id <> ?`, a.ID)
 		if err != nil {
 			return err
 		}
+		_, taken := sameName(others, name)
 		res, err := tx.ExecContext(ctx,
 			`UPDATE artists SET name = ?, sound = ?, look = ?, voice = ?, proven = ?, hue = ?, updated_at = ? WHERE id = ?`,
 			name, a.Sound, a.Look, a.Voice, a.Proven, a.Hue, s.stamp().UnixMilli(), a.ID)
@@ -119,20 +118,25 @@ func (s *Store) SetAlbum(ctx context.Context, songID, title string) error {
 			_, err := tx.ExecContext(ctx, `UPDATE songs SET album_id = NULL, track = 0, updated_at = ? WHERE id = ?`, now, songID)
 			return err
 		}
-		var albumID string
-		err = tx.QueryRowContext(ctx,
-			`SELECT id FROM albums WHERE title = ? COLLATE NOCASE AND artist_id IS ? ORDER BY created_at, rowid LIMIT 1`,
-			title, nullable(artistID.String)).Scan(&albumID)
-		switch {
-		case errors.Is(err, sql.ErrNoRows):
+		made, err := collect(ctx, tx, scanNamed,
+			`SELECT id, title FROM albums WHERE artist_id IS ? ORDER BY created_at, rowid`, nullable(artistID.String))
+		if err != nil {
+			return err
+		}
+		album, ok := sameName(made, title)
+		albumID := album.id
+		if !ok {
 			albumID = newID()
 			if _, err := tx.ExecContext(ctx, `INSERT INTO albums (id, artist_id, title, created_at) VALUES (?, ?, ?, ?)`,
 				albumID, nullable(artistID.String), title, now); err != nil {
 				return err
 			}
-		case err != nil:
-			return err
-		case current.String == albumID:
+		} else if respelled(album.name, title) {
+			if _, err := tx.ExecContext(ctx, `UPDATE albums SET title = ? WHERE id = ?`, title, albumID); err != nil {
+				return err
+			}
+		}
+		if current.String == albumID {
 			return nil
 		}
 		_, err = tx.ExecContext(ctx,

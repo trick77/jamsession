@@ -18,6 +18,34 @@ const (
 	perSearch = 4
 )
 
+// articles open the name of many an act, and are what people leave out of it.
+var articles = []string{"the ", "die ", "der ", "das ", "les ", "los "}
+
+// bareAct is an act's key without the article it opens with.
+func bareAct(key string) string {
+	for _, a := range articles {
+		if rest, ok := strings.CutPrefix(key, a); ok {
+			return rest
+		}
+	}
+	return key
+}
+
+// findSheet is the reference kept under the key, or the one of an artist kept without the article of their name:
+// "die toten hosen" finds "toten hosen".
+func (c *Chat) findSheet(ctx context.Context, key string) (store.Sheet, bool, error) {
+	kept, ok, err := c.store.FindSheet(ctx, key)
+	bare := bareAct(key)
+	if err != nil || ok || bare == key {
+		return kept, ok, err
+	}
+	kept, ok, err = c.store.FindSheet(ctx, bare)
+	if err != nil || !ok || kept.Kind != store.SheetArtist {
+		return store.Sheet{}, false, err
+	}
+	return kept, true, nil
+}
+
 // reference is how what the query names sounds: the reference kept for it, else one written now from what the
 // writing model knows and kept from here on. fresh says it was written now. The web is never asked: whether what
 // the model knows is good enough is the person's to judge, who has it read up with ReadUp.
@@ -25,7 +53,7 @@ const (
 // song says the query names one particular song. songID is the song that asks.
 func (c *Chat) reference(ctx context.Context, songID, query string, song bool) (sheet store.Sheet, fresh bool, err error) {
 	key := store.SheetKey(query)
-	kept, ok, err := c.store.FindSheet(ctx, key)
+	kept, ok, err := c.findSheet(ctx, key)
 	if err != nil {
 		return store.Sheet{}, false, err
 	}
@@ -49,7 +77,7 @@ func (c *Chat) reference(ctx context.Context, songID, query string, song bool) (
 	canon := store.SheetKey(written.Name)
 	same := song == (written.Kind == store.SheetSong)
 	if canon != key {
-		named, found, err := c.store.FindSheet(ctx, canon)
+		named, found, err := c.findSheet(ctx, canon)
 		if err != nil {
 			return store.Sheet{}, false, err
 		}
@@ -129,6 +157,7 @@ func (c *Chat) ReadUp(ctx context.Context, id string) (store.Sheet, error) {
 	if sh.Kind == store.SheetSong && written.Kind != "" && written.Kind != store.SheetSong {
 		return store.Sheet{}, api.ErrNothingFound
 	}
+	was := sh.Kind
 	if written.Kind != "" {
 		sh.Kind = written.Kind
 	}
@@ -138,31 +167,38 @@ func (c *Chat) ReadUp(ctx context.Context, id string) (store.Sheet, error) {
 	if err := c.store.RewriteSheet(ctx, sh); err != nil {
 		return store.Sheet{}, err
 	}
-	if err := c.respell(ctx, sh, written.Name); err != nil {
+	name, err := c.spelling(ctx, sh, was, written)
+	if err != nil {
 		return store.Sheet{}, err
+	}
+	if name != sh.Name {
+		if err := c.store.RenameSheet(ctx, id, name); err != nil {
+			return store.Sheet{}, err
+		}
 	}
 	return c.store.Sheet(ctx, id)
 }
 
-// respell gives a reference the official spelling of its name: other capitals, or the whole name of an artist
-// kept under a part of it ("toten hosen", "Die Toten Hosen"). Any other name is not this reference's, and neither
-// is one that leads to another reference already.
-func (c *Chat) respell(ctx context.Context, sh store.Sheet, name string) error {
-	key := store.SheetKey(name)
-	if key == "" || name == sh.Name {
-		return nil
+// spelling is the name a reference goes by once it was read up: its own with the capitals put right, or for an
+// artist kept without the article of their name the whole of it ("toten hosen", "Die Toten Hosen"), unless that
+// leads to another reference already. was is the kind it was kept as: a genre does not become the band called
+// after it.
+func (c *Chat) spelling(ctx context.Context, sh store.Sheet, was string, written studio.Sheet) (string, error) {
+	key := store.SheetKey(written.Name)
+	if key == sh.Key && key != "" {
+		return written.Name, nil
 	}
-	if key != sh.Key {
-		if sh.Kind != store.SheetArtist || !strings.Contains(" "+key+" ", " "+sh.Key+" ") {
-			return nil
-		}
+	if was == store.SheetArtist && written.Kind == store.SheetArtist && key != sh.Key && bareAct(key) == sh.Key {
 		other, found, err := c.store.FindSheet(ctx, key)
 		if err != nil {
-			return err
+			return "", err
 		}
-		if found && other.ID != sh.ID {
-			return nil
+		if !found || other.ID == sh.ID {
+			return written.Name, nil
 		}
 	}
-	return c.store.RenameSheet(ctx, sh.ID, name)
+	if written.Asked != "" && store.SheetKey(written.Asked) == sh.Key {
+		return written.Asked, nil
+	}
+	return sh.Name, nil
 }

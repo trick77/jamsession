@@ -487,6 +487,29 @@ func TestChangeStyle(t *testing.T) {
 	}
 }
 
+func TestChangeStyle_genre(t *testing.T) {
+	for name, tc := range map[string]struct {
+		had, answered string
+		sheet         *store.Sheet
+		want          string
+	}{
+		"changed":               {"Folk", "Punk Rock", nil, "Punk Rock"},
+		"left out":              {"Folk", "", nil, "Folk"},
+		"none, echoed":          {"", "(none)", nil, ""},
+		"left out, a reference": {"Folk", "", &store.Sheet{ID: "sh", Traits: goodTraits}, ""},
+	} {
+		s, _, _ := newStudio(answer(t, map[string]any{"summary": "slow", "caption": goodCaption, "genre": tc.answered}))
+		out, err := s.ChangeStyle(t.Context(), StyleRequest{Style: store.Style{Caption: goodCaption, Genre: tc.had}, Instruction: "slower",
+			Lyrics: goodLyrics, Sheet: tc.sheet})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out.Genre != tc.want {
+			t.Errorf("%s: genre %q, want %q", name, out.Genre, tc.want)
+		}
+	}
+}
+
 func TestSuggestNames(t *testing.T) {
 	s, llm, runs := newStudio(
 		answer(t, map[string]any{"names": []string{"Linie 31", "linie-31"}}),

@@ -33,6 +33,11 @@ type Album struct {
 	CreatedAt time.Time `json:"createdAt"`
 }
 
+// named is an artist or an album by its name alone, to find one by it.
+//
+// Table: -
+type named struct{ id, name string }
+
 // Song is one song and its conversation. LyricsID, StyleID, TakeID and CoverID name the versions that count
 // ("Stand"); empty means none yet.
 //

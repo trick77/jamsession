@@ -55,6 +55,29 @@ func TestArtists(t *testing.T) {
 	}
 }
 
+// A name kept in lowercase takes the capitals it is given later, umlauts included, and never loses them again.
+func TestNames_respelled(t *testing.T) {
+	s := open(t)
+	clock(s)
+	ctx := t.Context()
+	old := must[Song](t)(s.CreateSong(ctx, "die ärzte"))
+	check(t, s.SetAlbum(ctx, old.ID, "über nacht"))
+	check(t, s.SetArtist(ctx, old.ID, "Die Ärzte"))
+	check(t, s.SetAlbum(ctx, old.ID, "Über Nacht"))
+	got := must[Song](t)(s.Song(ctx, old.ID))
+	if got.Artist != "Die Ärzte" || got.ArtistID != old.ArtistID || got.Album != "Über Nacht" || got.Track != 1 {
+		t.Errorf("respelled: %#v, want the same artist and album with capitals", got)
+	}
+	hasty := must[Song](t)(s.CreateSong(ctx, "die ärzte"))
+	if hasty.ArtistID != old.ArtistID || hasty.Artist != "Die Ärzte" {
+		t.Errorf("typed in lowercase later: %#v, want the capitals kept", hasty)
+	}
+	other := must[Song](t)(s.CreateSong(ctx, "Bergluft"))
+	if err := s.UpdateArtist(ctx, Artist{ID: other.ArtistID, Name: "DIE ÄRZTE"}); !errors.Is(err, ErrTaken) {
+		t.Errorf("another artist's name with an umlaut: %v, want ErrTaken", err)
+	}
+}
+
 func TestAlbums(t *testing.T) {
 	s := open(t)
 	clock(s)

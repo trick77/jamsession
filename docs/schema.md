@@ -405,6 +405,15 @@ In `internal/store`. Thread is a song with everything its page shows.
 | `Exclusions` | `[]Exclusion` |  |
 | `Answering` | `bool` | Answering is true while an answer to the song's last message is being written or waits its turn. Not stored: the HTTP layer sets it from the conversation, so it is false again after a restart. |
 
+### store.named
+
+In `internal/store`. named is an artist or an album by its name alone, to find one by it.
+
+| Field | Type | Doc |
+| --- | --- | --- |
+| `id` | `string` |  |
+| `name` | `string` |  |
+
 ## Diagram
 
 ```mermaid
