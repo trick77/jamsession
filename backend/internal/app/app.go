@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -185,6 +186,20 @@ func (a *App) deleteSong(w http.ResponseWriter, r *http.Request) {
 		httpx.ServerError(w, r, err, "could not delete the song")
 		return
 	}
+	// A take fetched in this very moment has its file but not yet its name in the row: every take's file is
+	// removed by the name the queue gives it, stored or not.
+	th, err := a.Store.Thread(ctx, song.ID)
+	if err != nil {
+		failed(w, r, err, "could not delete the song")
+		return
+	}
+	for _, rec := range th.Recordings {
+		for _, t := range rec.Takes {
+			if name := api.AudioName(t.ID); !slices.Contains(files, name) {
+				files = append(files, name)
+			}
+		}
+	}
 	if err := a.Store.DeleteSong(ctx, song.ID); err != nil {
 		failed(w, r, err, "could not delete the song")
 		return
@@ -219,8 +234,9 @@ func (a *App) say(w http.ResponseWriter, r *http.Request) {
 	if !httpx.DecodeJSON(w, r, &in, maxBody) {
 		return
 	}
-	if strings.TrimSpace(in.Text) == "" && len(in.Marks) == 0 {
-		httpx.WriteError(w, http.StatusBadRequest, "text or marks are required")
+	// The conversation takes no message without words: marks alone say where, not what.
+	if strings.TrimSpace(in.Text) == "" {
+		httpx.WriteError(w, http.StatusBadRequest, "text is required")
 		return
 	}
 	for _, m := range in.Marks {

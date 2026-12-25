@@ -278,14 +278,16 @@ func (c *Chat) answer(ctx context.Context, songID string, j job) {
 		text = sayStopped
 		c.log.InfoContext(ctx, "chat: answer stopped", "song", songID)
 	case errors.Is(err, studio.ErrLyricsTooLong):
-		text, fix = sayTooLong, fixTooLong
+		// The text that came out too long was never stored, so there is nothing to shorten: the wish itself is
+		// sent again, with the length said.
+		text, fix = sayTooLong, j.msg.Text+fixTooLong
 		c.log.WarnContext(ctx, "chat: turn failed", "song", songID, "err", err)
 	default:
 		c.log.ErrorContext(ctx, "chat: turn failed", "song", songID, "err", err)
 	}
 	fields := map[string]any{"fix": fix}
-	if fix == j.msg.Text && len(j.msg.Marks) > 0 {
-		// Sending the message again must point at what it pointed at; a fix in other words points at nothing.
+	if len(j.msg.Marks) > 0 {
+		// Sending the message again must point at what it pointed at.
 		fields["marks"] = j.msg.Marks
 	}
 	data, _ := json.Marshal(fields)

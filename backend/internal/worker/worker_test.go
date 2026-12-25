@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -103,15 +104,14 @@ func TestInfo(t *testing.T) {
 		t.Errorf("no model named: got %+v", got)
 	}
 
-	// Another tool renders: busy, though the service is idle.
+	// Another tool renders: asking for the state must not touch its lock. A second holder trying it right after
+	// still gets refused by the first only, which proves the state call left nothing held.
 	release := holdLock(t, g.lock)
-	if got := get(); !got.Busy {
-		t.Errorf("lock held elsewhere: got %+v, want busy", got)
+	if got := get(); got.Busy {
+		t.Errorf("lock held elsewhere: got %+v, want not busy (only the worker's own hold counts)", got)
 	}
 	release()
-	if got := get(); got.Busy {
-		t.Errorf("lock free again: got %+v, want not busy", got)
-	}
+	holdLock(t, g.lock)()
 
 	// The service is down: the worker still answers.
 	g.music.srv.Close()
@@ -177,6 +177,22 @@ func TestRecordSaysValuesInWordsWhenTheModelWantsThem(t *testing.T) {
 	want := map[string]any{"caption": "Slow folk ballad, 84 BPM, in A minor, 4/4 time.", "duration": 40.0, "batch": 1.0}
 	if !reflect.DeepEqual(g.music.created[1], want) {
 		t.Errorf("second request: got %v, want %v", g.music.created[1], want)
+	}
+}
+
+func TestInWordsKeepsTheServicesLimit(t *testing.T) {
+	lyrics := strings.Repeat("la ", 1166) + "la" // 3500 characters
+	caption := strings.Repeat("warm folk ballad, ", 40)
+	caption = caption[:textLimit-len(lyrics)] // fitted exactly, as the app does
+	got := inWords(newSong{Caption: caption, Lyrics: lyrics, BPM: 96, Keyscale: "F# minor", Timesignature: 4})
+	if n := len([]rune(got.Caption)) + len([]rune(got.Lyrics)); n > textLimit {
+		t.Errorf("description and lyrics: %d characters, limit %d", n, textLimit)
+	}
+	if !strings.HasSuffix(got.Caption, ", 96 BPM, in F# minor, 4/4 time.") || got.Lyrics != lyrics {
+		t.Errorf("caption ends %q; lyrics changed: %v", got.Caption[max(0, len(got.Caption)-50):], got.Lyrics != lyrics)
+	}
+	if strings.Contains(got.Caption, " ,") || strings.Contains(got.Caption, ",,") {
+		t.Errorf("cut left a broken join: %q", got.Caption[max(0, len(got.Caption)-70):])
 	}
 }
 

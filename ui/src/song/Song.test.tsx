@@ -619,7 +619,10 @@ test("Fortschritt: the step in plain words, how far, which take, and a way out",
   );
   fireEvent.click(within(progress).getByRole("button", { name: "Details" }));
   expect(
-    await within(progress).findByText("2 warten in der Schlange."),
+    // Two are open, one of them is this card's own.
+    await within(progress).findByText(
+      "Eine weitere Aufnahme wartet in der Schlange.",
+    ),
   ).toBeInTheDocument();
   fireEvent.click(within(progress).getByRole("button", { name: "Abbrechen" }));
   await waitFor(() =>

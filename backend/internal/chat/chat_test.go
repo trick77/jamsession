@@ -929,10 +929,10 @@ func TestFailingTurnLeavesANote(t *testing.T) {
 		e.studio.err = fmt.Errorf("studio: lyrics-1: %w", studio.ErrLyricsTooLong)
 		s, l, _ := e.written()
 		e.say(s.ID, "viel länger", api.Mark{Kind: api.MarkLine, Ref: l.ID, Line: 1, Label: "Strophe 1, Zeile 1"})
-		check(t, e, s.ID, "viel länger", sayTooLong, fixTooLong)
-		// The fix is another message than the one that failed: what that one pointed at is not its business.
-		if th := e.thread(s.ID); strings.Contains(th.Items[len(th.Items)-1].Data, "marks") {
-			t.Errorf("a fix in other words carries the failed message's marks: %s", th.Items[len(th.Items)-1].Data)
+		// The wish itself is sent again with the length said, and still points at what it pointed at.
+		check(t, e, s.ID, "viel länger", sayTooLong, "viel länger"+fixTooLong)
+		if th := e.thread(s.ID); !strings.Contains(th.Items[len(th.Items)-1].Data, "marks") {
+			t.Errorf("the retry lost the failed message's marks: %s", th.Items[len(th.Items)-1].Data)
 		}
 	})
 	t.Run("the failed message's marks come back with it", func(t *testing.T) {

@@ -489,8 +489,14 @@ func TestDeleteSong(t *testing.T) {
 	file := filepath.Join(r.dataDir, "audio", s.rec.Takes[0].ID+".mp3")
 	// A second take whose file is already gone must not stop the delete.
 	r.setAudio(s.rec.Takes[1], "audio/missing.mp3")
+	// Its own file is there all the same, as after a fetch whose name never reached the row.
+	unnamed := "audio/" + s.rec.Takes[1].ID + ".mp3"
+	r.write(unnamed, "fetched")
 
 	r.want(r.do(http.MethodDelete, "/api/songs/"+s.ID, nil), http.StatusNoContent)
+	if _, err := os.Stat(filepath.Join(r.dataDir, unnamed)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a take's file no row named, after delete: %v, want gone", err)
+	}
 	if _, err := r.st.Song(t.Context(), s.ID); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("song after delete: %v, want not found", err)
 	}
@@ -538,10 +544,10 @@ func TestMessages(t *testing.T) {
 	if w.Code != http.StatusAccepted || w.Body.Len() != 0 {
 		t.Fatalf("status %d body %q, want a bare 202", w.Code, w.Body.String())
 	}
-	// Marks alone say enough.
-	r.want(r.do(http.MethodPost, path, api.Message{Marks: msg.Marks[:1]}), http.StatusAccepted)
-	if len(r.talker.said) != 2 {
-		t.Fatalf("said %d times, want 2", len(r.talker.said))
+	// Marks alone say where, not what: refused here, as the conversation would refuse them.
+	r.want(r.do(http.MethodPost, path, api.Message{Marks: msg.Marks[:1]}), http.StatusBadRequest)
+	if len(r.talker.said) != 1 {
+		t.Fatalf("said %d times, want 1", len(r.talker.said))
 	}
 	got := r.talker.said[0]
 	if got.song != s.ID || got.msg.Text != msg.Text || len(got.msg.Marks) != 2 || got.msg.Marks[0] != msg.Marks[0] ||
@@ -562,8 +568,8 @@ func TestMessages(t *testing.T) {
 		}
 	}
 	r.want(r.do(http.MethodPost, "/api/songs/nope/messages", msg), http.StatusNotFound)
-	if len(r.talker.said) != 2 {
-		t.Fatalf("said %d times after refused requests, want 2", len(r.talker.said))
+	if len(r.talker.said) != 1 {
+		t.Fatalf("said %d times after refused requests, want 1", len(r.talker.said))
 	}
 
 	r.talker.err = errors.New("thread is full")

@@ -794,7 +794,7 @@ func (q *Queue) fetch(ctx context.Context, t store.Take) (name string, err error
 	if err := os.Rename(f.Name(), filepath.Join(dir, file)); err != nil {
 		return "", &localError{err}
 	}
-	return audioDir + "/" + file, nil
+	return api.AudioName(t.ID), nil
 }
 
 // finish ends a recording whose takes are all over: done when at least one has audio. A song that has no current
