@@ -616,7 +616,8 @@ photographer and turns any hint of writing into gibberish. So:
 - WITHOUT LETTERING: the picture carries no writing at all. Show nothing that
   invites it (no signs, posters, labels, book pages, screens, number plates) and
   end the prompt with: no text, no letters, no logo.
-"text" says what the finished picture spells: "title", "title+artist" or "none".
+"text" says what the finished picture spells: "title", "title+artist" or "none";
+for a changed cover whose writing is left alone, "same".
 
 THE ARTIST'S LOOK, when given, is what this act's covers look like. It steers the
 medium, the palette and the finish, so that their covers belong together. The
@@ -635,8 +636,18 @@ full moon in the upper right corner, beside the lettering, which stays exactly a
 it is). Never write "clear of the lettering": the image model then clears the
 lettering away. New lettering is given in double quotes,
 letter for letter: replace the lettering with "Neuer Titel", same place and
-letterform. The writing stays as it is unless the wish is about it; "text" then
-says what the picture spells after the change.
+letterform.
+The writing stays as it is unless the wish is about it. A wish that is not about
+the writing never touches it, not even when the title has changed since or the
+writing is misspelt: do not mention the words, and answer "text": "same".
+A wish that is about the writing (other words, a spelling put right, missing
+writing put in, writing taken off) is answered with what the picture spells after
+the change: "title", "title+artist" or "none". You are told what the picture
+should spell and, where that was checked, what it really spells. The image model
+sees only the picture, so whenever the writing is to be fixed or put in, give the
+right words in double quotes, letter for letter, even though they are the words it
+should spell already: redo the lettering so that it reads "Komm heim", same place
+and letterform.
 
 "summary" is for the person: ONE German sentence, plain words, saying what the
 picture shows (after the change, when it is one): "Ein rotes Velo lehnt an einer
@@ -656,11 +667,7 @@ func coverUser(req CoverBriefRequest) string {
 	fmt.Fprintf(&b, "Lyrics:\n%s\n\n", orNone(req.Lyrics))
 	if base := req.Base; base != nil {
 		fmt.Fprintf(&b, "The cover as it is now shows: %s\n", orNone(base.Summary))
-		if base.Lettering != "" {
-			fmt.Fprintf(&b, "It spells: %q\n", base.Lettering)
-		} else {
-			b.WriteString("It carries no writing.\n")
-		}
+		b.WriteString(writingOn(base))
 		fmt.Fprintf(&b, "\nChange it: %s", strings.TrimSpace(req.Instruction))
 		return b.String()
 	}
@@ -671,6 +678,24 @@ func coverUser(req CoverBriefRequest) string {
 	}
 	fmt.Fprintf(&b, "Wish: %s", orNone(req.Instruction))
 	return b.String()
+}
+
+// writingOn says what the cover to change spells: what it should, and what it really does where a look found
+// something else. A cover that was never looked at (no hue) is taken at its word.
+func writingOn(base *store.Cover) string {
+	should, read := base.Lettering, oneLine(base.Read)
+	looked := base.Hue >= 0
+	switch {
+	case should == "" && looked && read != "":
+		return fmt.Sprintf("It was meant to carry no writing, but really spells: %q\n", read)
+	case should == "":
+		return "It carries no writing.\n"
+	case !looked || sameLettering(read, should):
+		return fmt.Sprintf("It spells: %q\n", should)
+	case read == "":
+		return fmt.Sprintf("It should spell: %q, but the writing is missing from the picture.\n", should)
+	}
+	return fmt.Sprintf("It should spell: %q, but really spells: %q\n", should, read)
 }
 
 const lookSystem = `You look at a finished song cover and report two things about it.

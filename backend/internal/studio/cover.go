@@ -24,11 +24,13 @@ const (
 	pictureMax = 1500
 )
 
-// What a picture spells, as the model answers it.
+// What a picture spells, as the model answers it. spellSame is an edit's answer only: the wish is not about the
+// writing.
 const (
 	spellNone        = "none"
 	spellTitle       = "title"
 	spellTitleArtist = "title+artist"
+	spellSame        = "same"
 )
 
 // CoverBriefRequest asks for what a cover should show.
@@ -49,7 +51,7 @@ type CoverBriefRequest struct {
 	// Base is the cover to change; nil for a new picture.
 	Base *store.Cover
 	// Lettering asks for the title set into a new picture. A changed picture keeps the writing its base has unless
-	// the instruction is about it, whatever this says.
+	// the instruction is about it, whatever this says and whatever the title is by now.
 	Lettering bool
 	// Exclusions are things the song must never have, in the person's words.
 	Exclusions []string
@@ -96,14 +98,19 @@ func (s *Studio) CoverBrief(ctx context.Context, req CoverBriefRequest) (api.Cov
 		spell := spelling(req, a.Text, title, artist)
 		lettering := ""
 		switch spell {
+		case spellSame:
+			// Not re-lettered, even when the song was renamed since: the picture still spells the old words.
+			lettering = req.Base.Lettering
 		case spellTitle:
 			lettering = title
 		case spellTitleArtist:
 			lettering = title + "\n" + artist
 		}
 		// An edit that leaves the writing as it is need not repeat it; every other picture with writing must be
-		// told the exact words, or the image model makes some up.
-		if said := !edit || lettering != req.Base.Lettering; lettering != "" && said {
+		// told the exact words, or the image model makes some up. Writing that is to be the same words but is
+		// misspelt or missing on the picture is not left as it is.
+		said := !edit || (spell != spellSame && (lettering != req.Base.Lettering || misread(req.Base, lettering)))
+		if lettering != "" && said {
 			words := []string{title}
 			if spell == spellTitleArtist {
 				words = append(words, artist)
@@ -137,16 +144,14 @@ func (s *Studio) CoverBrief(ctx context.Context, req CoverBriefRequest) (api.Cov
 
 // spelling decides what the picture spells, from what was asked and what the model answered. A new picture spells
 // the title when lettering was asked for and there is a title; the model only adds the artist. An edit follows the
-// model, which read the instruction, and without a clear answer keeps what its base has.
+// model, which read the instruction: only an answer that names what the picture is to spell changes the writing,
+// any other (the wish is not about it, or nothing clear) keeps what the base has.
 func spelling(req CoverBriefRequest, answered, title, artist string) string {
 	answered = strings.ReplaceAll(strings.ToLower(strings.TrimSpace(answered)), " ", "")
-	if title == "" {
-		return spellNone
-	}
 	withArtist := answered == spellTitleArtist && artist != ""
 	if req.Base == nil {
 		switch {
-		case !req.Lettering:
+		case !req.Lettering || title == "":
 			return spellNone
 		case withArtist:
 			return spellTitleArtist
@@ -154,14 +159,20 @@ func spelling(req CoverBriefRequest, answered, title, artist string) string {
 		return spellTitle
 	}
 	switch {
+	case answered != spellNone && answered != spellTitle && answered != spellTitleArtist:
+		return spellSame
+	case answered == spellNone || title == "":
+		return spellNone
 	case withArtist:
 		return spellTitleArtist
-	case answered == spellNone:
-		return spellNone
-	case answered == spellTitle || answered == spellTitleArtist || req.Base.Lettering != "":
-		return spellTitle
 	}
-	return spellNone
+	return spellTitle
+}
+
+// misread reports whether the base picture was looked at and does not spell those words: they are misspelt on
+// it, or missing.
+func misread(base *store.Cover, lettering string) bool {
+	return base.Hue >= 0 && !sameLettering(base.Read, lettering)
 }
 
 // quoted reports whether the prompt gives those words in quotes, letter for letter.

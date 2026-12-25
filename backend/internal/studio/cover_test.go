@@ -164,7 +164,7 @@ func TestCoverBrief_lettering(t *testing.T) {
 }
 
 func TestCoverBrief_edit(t *testing.T) {
-	base := &store.Cover{ID: "cover1", Summary: "Ein Bus im Regen.", Lettering: "Komm heim"}
+	base := &store.Cover{ID: "cover1", Summary: "Ein Bus im Regen.", Lettering: "Komm heim", Read: "Komm heim", Hue: 212}
 	req := CoverBriefRequest{Title: "Komm heim", Artist: "Die Pendler", Lyrics: goodLyrics, Instruction: "mach den Himmel dunkler", Base: base}
 	change := "make the sky a heavy storm grey, keep everything else unchanged"
 
@@ -195,7 +195,7 @@ func TestCoverBrief_edit(t *testing.T) {
 			t.Errorf("lettering %q, err %v", got.Lettering, err)
 		}
 		bare := *base
-		bare.Lettering = ""
+		bare.Lettering, bare.Read = "", ""
 		noText := req
 		noText.Base = &bare
 		s, llm, _ := newStudio(coverAnswer(t, map[string]any{"prompt": change, "text": ""}))
@@ -235,12 +235,139 @@ func TestCoverBrief_edit(t *testing.T) {
 			t.Errorf("brief %+v, err %v", got, err)
 		}
 		bare := *base
-		bare.Lettering = ""
+		bare.Lettering, bare.Read = "", ""
 		add := req
 		add.Base = &bare
 		s, _, _ = newStudio(coverAnswer(t, map[string]any{"prompt": `add the title "Komm heim" in white capitals at the top`, "text": "title"}))
 		if got, err = s.CoverBrief(t.Context(), add); err != nil || got.Lettering != "Komm heim" {
 			t.Errorf("brief %+v, err %v", got, err)
+		}
+	})
+}
+
+// A wish that is not about the writing leaves it alone, also on a cover painted before the song was renamed.
+func TestCoverBrief_edit_keepsTheWritingOfARenamedSong(t *testing.T) {
+	change := "make the sky a heavy storm grey, keep everything else unchanged"
+	for name, tc := range map[string]struct {
+		base      store.Cover
+		artist    string
+		text      string
+		lettering string
+	}{
+		"the model says the writing stays":    {store.Cover{Lettering: "Alt", Read: "Alt", Hue: 212}, "", "same", "Alt"},
+		"the model says nothing":              {store.Cover{Lettering: "Alt", Read: "Alt", Hue: 212}, "", "", "Alt"},
+		"an answer that is none of the known": {store.Cover{Lettering: "Alt", Read: "Alt", Hue: 212}, "", "unchanged", "Alt"},
+		"misspelt, but not what was asked":    {store.Cover{Lettering: "Alt", Read: "Atl", Hue: 212}, "", "same", "Alt"},
+		"never looked at":                     {store.Cover{Lettering: "Alt", Hue: -1}, "", "same", "Alt"},
+		"the artist's name on it too":         {store.Cover{Lettering: "Alt\nDie Pendler", Hue: -1}, "Die Fahrer", "same", "Alt\nDie Pendler"},
+		"no writing on it":                    {store.Cover{Hue: 212}, "", "same", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			base := tc.base
+			base.ID, base.Summary = "cover1", "Ein Bus im Regen."
+			s, llm, _ := newStudio(coverAnswer(t, map[string]any{"prompt": change, "text": tc.text}))
+			got, err := s.CoverBrief(t.Context(), CoverBriefRequest{
+				Title: "Neu", Artist: tc.artist, Lyrics: goodLyrics, Instruction: "mach den Himmel dunkler", Base: &base, Lettering: true,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if llm.calls() != 1 {
+				t.Errorf("calls %d, want 1: the answer was sent back", llm.calls())
+			}
+			if got.Lettering != tc.lettering || got.Prompt != change || got.BaseID != "cover1" {
+				t.Errorf("brief %+v, want the lettering %q and the prompt as answered", got, tc.lettering)
+			}
+			if strings.Contains(got.Prompt, "Neu") {
+				t.Errorf("the prompt re-letters the cover: %q", got.Prompt)
+			}
+		})
+	}
+}
+
+// Writing that is to be put right is given to the image model word for word: it sees only the picture, where the
+// words are wrong or not there.
+func TestCoverBrief_edit_fixesTheWriting(t *testing.T) {
+	vague := "fix the spelling of the lettering, keep everything else unchanged"
+	exact := `redo the lettering so that it reads "Komm heim", same place and letterform, keep everything else unchanged`
+	appended := vague + `. Set the lettering to "Komm heim", spelt exactly, in the same place and letterform`
+	for name, tc := range map[string]struct {
+		base  store.Cover
+		told  string // what the model is told the cover spells
+		quote bool   // whether the words must stand in the prompt
+	}{
+		"misspelt": {
+			store.Cover{Lettering: "Komm heim", Read: "Kom heim", Hue: 30},
+			`It should spell: "Komm heim", but really spells: "Kom heim"`, true,
+		},
+		"missing": {
+			store.Cover{Lettering: "Komm heim", Read: "", Hue: 210},
+			`It should spell: "Komm heim", but the writing is missing from the picture.`, true,
+		},
+		"missing, found at hue 0": {
+			store.Cover{Lettering: "Komm heim", Read: "", Hue: 0},
+			`It should spell: "Komm heim", but the writing is missing from the picture.`, true,
+		},
+		"never looked at: taken at its word": {
+			store.Cover{Lettering: "Komm heim", Read: "", Hue: -1},
+			`It spells: "Komm heim"`, false,
+		},
+		"read as it should": {
+			store.Cover{Lettering: "Komm heim", Read: "Komm heim", Hue: 30},
+			`It spells: "Komm heim"`, false,
+		},
+		"read in capitals and spaced out": {
+			store.Cover{Lettering: "Komm heim", Read: "KOMM  HEIM", Hue: 30},
+			`It spells: "Komm heim"`, false,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			base := tc.base
+			base.ID, base.Summary = "cover1", "Ein Bus im Regen."
+			req := CoverBriefRequest{Title: "Komm heim", Lyrics: goodLyrics, Instruction: "Schrift korrigieren", Base: &base}
+
+			// Twice vague: where the words are needed the first answer goes back and the second gets them added.
+			s, llm, _ := newStudio(coverAnswer(t, map[string]any{"prompt": vague}), coverAnswer(t, map[string]any{"prompt": vague}))
+			got, err := s.CoverBrief(t.Context(), req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if user := llm.lastUser(0); !strings.Contains(user, tc.told+"\n") {
+				t.Errorf("request lacks %q:\n%s", tc.told, user)
+			}
+			if got.Lettering != "Komm heim" || got.BaseID != "cover1" {
+				t.Errorf("brief %+v", got)
+			}
+			if !tc.quote {
+				if llm.calls() != 1 || got.Prompt != vague {
+					t.Errorf("prompt %q after %d calls, want it as answered", got.Prompt, llm.calls())
+				}
+				return
+			}
+			if llm.calls() != 2 || got.Prompt != appended {
+				t.Errorf("prompt %q after %d calls\nwant   %q after 2", got.Prompt, llm.calls(), appended)
+			}
+			if back := llm.lastUser(1); !strings.Contains(back, `exactly as "Komm heim", in double quotes`) {
+				t.Errorf("the model was not told: %s", back)
+			}
+
+			// Given at once, the words are taken as they stand.
+			s, llm, _ = newStudio(coverAnswer(t, map[string]any{"prompt": exact}))
+			if got, err = s.CoverBrief(t.Context(), req); err != nil || got.Prompt != exact || llm.calls() != 1 {
+				t.Errorf("prompt %q after %d calls, err %v", got.Prompt, llm.calls(), err)
+			}
+		})
+	}
+
+	t.Run("writing where none was meant is shown", func(t *testing.T) {
+		base := store.Cover{ID: "cover1", Summary: "Ein Bus im Regen.", Read: "Xqzt", Hue: 30}
+		s, llm, _ := newStudio(coverAnswer(t, map[string]any{"prompt": "remove all lettering, keep everything else unchanged", "text": "none"}))
+		got, err := s.CoverBrief(t.Context(), CoverBriefRequest{Title: "Komm heim", Instruction: "Schrift weg", Base: &base})
+		if err != nil || got.Lettering != "" {
+			t.Errorf("brief %+v, err %v", got, err)
+		}
+		if user := llm.lastUser(0); !strings.Contains(user, `It was meant to carry no writing, but really spells: "Xqzt"`) {
+			t.Errorf("request:\n%s", user)
 		}
 	})
 }
