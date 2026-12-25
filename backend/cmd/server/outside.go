@@ -116,10 +116,28 @@ func (fetcher) Fetch(ctx context.Context, url string) (string, error) {
 	if r.Raw {
 		return "", fmt.Errorf("%s is no page of text (%s)", url, r.ContentType)
 	}
-	if text := strings.TrimSpace(r.Text); strings.Contains(text, "\n<error>") && strings.HasSuffix(text, "</error>") {
+	text, ok := readable(r.Text)
+	if !ok {
 		return "", fmt.Errorf("%s could not be read as text", url)
 	}
-	return r.Text, nil
+	return text, nil
+}
+
+// readable is a fetched page without webfetch's notes to a model that could ask for more: the "Contents of"
+// line before the page, the notice after a page cut at its length. A page that is nothing but one of webfetch's
+// error lines is none.
+func readable(text string) (string, bool) {
+	if _, after, found := strings.Cut(text, ":\n"); found && strings.HasPrefix(text[:len(text)-len(after)], "Contents of ") {
+		text = after
+	}
+	if i := strings.LastIndex(text, "\n\n<error>Content truncated."); i >= 0 {
+		text = text[:i]
+	}
+	text = strings.TrimSpace(text)
+	if text == "" || strings.HasPrefix(text, "<error>") && strings.HasSuffix(text, "</error>") && !strings.Contains(text, "\n") {
+		return "", false
+	}
+	return text, true
 }
 
 // searcher looks things up through Tavily.

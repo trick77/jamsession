@@ -63,9 +63,14 @@ func (c *Chat) reference(ctx context.Context, songID, query string, song bool) (
 			kept, ok = named, true
 		}
 	}
-	// A reference that holds a song's words and nothing about its sound yet gets the sound now.
-	if ok && same {
-		kept.Kind, kept.Summary, kept.Traits, kept.Known, kept.Sources = written.Kind, written.Summary, written.Traits, written.Known, nil
+	// A reference that holds a song's words and nothing about its sound yet gets the sound now. So does one kept
+	// under the very name that was written under, whatever kind either side took it for: two references under
+	// one key would each hide the other's half.
+	if ok && (same || canon == kept.Key) {
+		if kept.Lyrics == "" || written.Kind == store.SheetSong {
+			kept.Kind = written.Kind
+		}
+		kept.Summary, kept.Traits, kept.Known, kept.Sources = written.Summary, written.Traits, written.Known, nil
 		if err := c.store.RewriteSheet(ctx, kept); err != nil {
 			return store.Sheet{}, false, err
 		}
@@ -118,7 +123,8 @@ func (c *Chat) ReadUp(ctx context.Context, id string) (store.Sheet, error) {
 	}
 	// A song the pages say too little about comes back described as its artist. Under the song's name that
 	// would be the artist's sound, kept for good: the reference stays as it was.
-	if sh.Kind != "" && written.Kind != "" && written.Kind != sh.Kind {
+	// Any other kind is put right by what was read: a band guessed at as a genre is an artist once pages say so.
+	if sh.Kind == store.SheetSong && written.Kind != "" && written.Kind != store.SheetSong {
 		return store.Sheet{}, api.ErrNothingFound
 	}
 	if written.Kind != "" {

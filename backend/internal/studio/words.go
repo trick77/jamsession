@@ -39,12 +39,13 @@ line between the stanzas and tag them yourself by what they are; a stanza that
 comes back is the [Chorus]. Write a chorus out every time it is sung. Nothing that
 is not sung: no chords, no "x2", no credits, no annotations.
 
-"name" is the song with who it is by ("Autobahn by Kraftwerk"). "language" is the
+"name" is the song with who it is by ("Autobahn by Kraftwerk"), "title" the
+song's own name alone ("Autobahn"). "language" is the
 two-letter code of the language the words are in. "source" is the address of the
 page you copied from, character for character.
 
 ` + jsonOnly + `
-{"found":true,"name":"...","language":"de","lyrics":"...","source":"https://..."}`
+{"found":true,"name":"...","title":"...","language":"de","lyrics":"...","source":"https://..."}`
 
 // ErrNoWords says the pages do not hold the words of the song.
 var ErrNoWords = errors.New("studio: the pages do not hold the song's words")
@@ -61,8 +62,10 @@ type WordsRequest struct {
 
 // Words are the words of a song that exists, as a page has them.
 type Words struct {
-	// Name is the song with who it is by, as the reader would say it.
-	Name string
+	// Name is the song with who it is by, as the reader would say it. Title is the song's own name alone; empty
+	// when the model gave none.
+	Name  string
+	Title string
 	// Lyrics are the words, laid out like the app's own.
 	Lyrics   string
 	Language string
@@ -88,6 +91,7 @@ func (s *Studio) SongWords(ctx context.Context, req WordsRequest) (Words, error)
 		var a struct {
 			Found    bool   `json:"found"`
 			Name     string `json:"name"`
+			Title    string `json:"title"`
 			Language string `json:"language"`
 			Lyrics   text   `json:"lyrics"`
 			Source   string `json:"source"`
@@ -120,7 +124,7 @@ func (s *Studio) SongWords(ctx context.Context, req WordsRequest) (Words, error)
 		if name == "" {
 			name = query
 		}
-		out = Words{Name: name, Lyrics: lyrics, Language: cleanLanguage(a.Language), Source: source}
+		out = Words{Name: name, Title: cleanName(a.Title), Lyrics: lyrics, Language: cleanLanguage(a.Language), Source: source}
 		return nil
 	})
 	if err != nil {

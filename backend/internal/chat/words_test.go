@@ -23,6 +23,7 @@ func lyricLookUp(query string) *llmwire.ChatResponse {
 func TestLookUpLyrics(t *testing.T) {
 	e := newFullEnv(t, script(lyricLookUp(aSong), says("Der Text ist da."), lyricLookUp("nachtzug nach chur by die gleisarbeiter"), says("Der Text ist da.")))
 	e.fetch.fail = map[string]bool{"https://example.org/2": true}
+	e.studio.wordsTitle = "Nachtzug nach Chur"
 	s := e.song()
 	e.say(s.ID, "Nimm den Text von Nachtzug nach Chur von den Gleisarbeitern")
 
@@ -122,6 +123,38 @@ func TestLookUpLyrics_oneReferencePerSong(t *testing.T) {
 		}
 	})
 
+	// Whatever either side takes the thing for, one name has one reference: a second under the same key would
+	// hide the first one's half.
+	t.Run("the words were there first, the sound asked for as no song", func(t *testing.T) {
+		e := newFullEnv(t, script(lyricLookUp(aSong), says("Da."),
+			does(call(toolLookUpStyle, `{"query":"`+aSong+`"}`)), says("Da.")))
+		e.studio.sheet = func(sh *studio.Sheet) { sh.Kind, sh.Name = store.SheetSong, aSong }
+		s := e.song()
+		for i := range 2 {
+			e.say(s.ID, "Nachtzug")
+			e.answered(s.ID, store.ItemAssistant, i+1)
+		}
+		all, _ := e.st.Sheets(t.Context())
+		if len(all) != 1 || all[0].Lyrics != theWords || all[0].Traits != theTraits {
+			t.Fatalf("references %+v, want the one, with words and sound", all)
+		}
+	})
+
+	t.Run("a guess under the song's name was there first", func(t *testing.T) {
+		e := newFullEnv(t, script(lyricLookUp(aSong), says("Da.")))
+		kept, err := e.st.AddSheet(t.Context(), store.Sheet{Kind: store.SheetGenre, Name: aSong, Summary: "Vague.", Traits: theTraits})
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := e.song()
+		e.say(s.ID, "nimm den Text vom Nachtzug")
+		e.answered(s.ID, store.ItemAssistant, 1)
+		all, _ := e.st.Sheets(t.Context())
+		if len(all) != 1 || all[0].ID != kept.ID || all[0].Kind != store.SheetSong || all[0].Lyrics != theWords || all[0].Traits != theTraits {
+			t.Fatalf("references %+v, want the one, now a song with its words", all)
+		}
+	})
+
 	// The artist's reference is no place for one song's words.
 	t.Run("not onto the artist", func(t *testing.T) {
 		e := newFullEnv(t, script(lyricLookUp("Die Gleisarbeiter"), says("Da.")))
@@ -140,8 +173,58 @@ func TestLookUpLyrics_oneReferencePerSong(t *testing.T) {
 			if (sh.Kind == store.SheetArtist) == (sh.Lyrics != "") {
 				t.Errorf("reference %q of kind %q has words %q", sh.Name, sh.Kind, sh.Lyrics)
 			}
+			// The artist's name keeps leading to the artist alone.
+			if sh.Kind == store.SheetSong && len(sh.Aliases) != 0 {
+				t.Errorf("the song is also found as %q", sh.Aliases)
+			}
 		}
 	})
+}
+
+// Kept words come without the song's own name: a reference's name ("Stand by Me by Ben E. King") cannot be taken
+// apart again. A new song that begins with them has the model set its title.
+func TestLookUpLyrics_keptWordsLeaveTheTitleToTheModel(t *testing.T) {
+	e := newFullEnv(t, script(lyricLookUp("Stand by Me"), says("Da.")))
+	if _, err := e.st.AddSheet(t.Context(), store.Sheet{Kind: store.SheetSong, Name: "Stand by Me", Lyrics: theWords, LyricsLanguage: "en"}); err != nil {
+		t.Fatal(err)
+	}
+	s := e.song()
+	e.say(s.ID, "take the lyrics of Stand by Me")
+	th := e.answered(s.ID, store.ItemAssistant, 1)
+	if th.Song.Title != "" {
+		t.Errorf("title %q, want none guessed from the reference's name", th.Song.Title)
+	}
+	if res := toolResults(e.llm.requests()[1]); len(res) != 1 || !strings.Contains(res[0], "has no title yet: call "+toolSetTitle) {
+		t.Errorf("result %q", res)
+	}
+	if len(e.search.asked()) != 0 {
+		t.Errorf("kept words were searched again")
+	}
+}
+
+// A song with looked-up words and no style that is written after all: the style counts, the new text waits, and
+// the model is told which is which.
+func TestWriteSong_afterWordsThatExist(t *testing.T) {
+	e := newFullEnv(t, script(lyricLookUp(aSong), says("Da."), does(call(toolWriteSong, `{"idea":"als langsame Ballade"}`)), says("Da.")))
+	s := e.song()
+	for i := range 2 {
+		e.say(s.ID, "Nachtzug")
+		e.answered(s.ID, store.ItemAssistant, i+1)
+	}
+	th, err := e.st.Thread(t.Context(), s.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(th.Lyrics) != 2 || th.Song.LyricsID != th.Lyrics[0].ID || len(th.Styles) != 1 || th.Song.StyleID != th.Styles[0].ID {
+		t.Fatalf("song %+v, want the looked-up words and the new style to count", th.Song)
+	}
+	res := toolResults(e.llm.requests()[3])
+	if len(res) != 1 || !strings.Contains(res[0], "The new style is on a card and counts") || !strings.Contains(res[0], "The new text is on a card too. It does NOT count yet") {
+		t.Errorf("result %q", res)
+	}
+	if got := e.rec.recordings(); len(got) != 0 {
+		t.Errorf("recordings %+v, want none", got)
+	}
 }
 
 // Words too long for one recording are shown and kept, but do not become the text that counts: beside them no
