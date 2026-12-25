@@ -1,5 +1,11 @@
 from align.lyrics import parse
-from align.text import fold, romanise, similarity, words
+from align.place import align
+from align.text import AUTO, base, fold, romanise, similarity, spoken, words
+
+from helpers import say
+
+# Codes as Whisper lists them.
+KNOWN = {"de": "german", "en": "english", "pt": "portuguese", "yue": "cantonese"}
 
 SONG = """[Intro - Picked Acoustic Guitar]
 
@@ -27,6 +33,63 @@ def test_numbers_are_spelled_out_in_the_songs_language():
     assert words("Um fünf kratzt du", "de") == ["um", "funf", "kratzt", "du"]
     assert words("at 5", "en") == ["at", "five"]
     assert words("im Jahr 1999", "de") == ["im", "jahr", "1999"]
+
+
+def test_numbers_stay_digits_in_a_language_without_a_list():
+    # A detected language may be any of Whisper's hundred.
+    assert words("às 5", "pt") == ["as", "5"]
+    assert words("um 5", "") == ["um", "5"]
+    assert words("um 5", "none") == ["um", "5"]
+    assert romanise("às 5", "pt") == ["as"]
+
+
+def test_numbers_follow_the_language_not_the_region():
+    assert words("Um 5", "de-CH") == ["um", "funf"]
+    assert words("at 5", "en_US") == ["at", "five"]
+    assert words("at 5", "EN") == ["at", "five"]
+
+
+def test_base_drops_region_and_case():
+    assert base("pt-BR") == "pt"
+    assert base("zh-Hant-TW") == "zh"
+    assert base("en_US") == "en"
+    assert base("DE") == "de"
+    assert base("yue") == "yue"
+    assert base("") == ""
+
+
+def test_auto_leaves_the_language_to_the_transcript():
+    assert AUTO == "auto"
+    assert spoken("auto", KNOWN) is None
+    assert spoken("Auto", KNOWN) is None
+
+
+def test_a_known_code_is_told_without_its_region():
+    assert spoken("de", KNOWN) == "de"
+    assert spoken("pt-BR", KNOWN) == "pt"
+    assert spoken("YUE", KNOWN) == "yue"
+
+
+def test_an_unknown_code_falls_back_to_detection():
+    assert spoken("gsw", KNOWN) is None
+    assert spoken("xx-YY", KNOWN) is None
+    assert spoken("", KNOWN) is None
+    # Whisper also takes names; the tool takes codes only.
+    assert spoken("german", KNOWN) is None
+
+
+def test_the_answer_names_the_language_worked_in():
+    heard = say("at 5 we go", 1.0)
+    got = align("At five we go\n", "en", heard, None, 10.0)
+    assert got["language"] == "en"
+    spelled = got["lines"][0]
+    assert spelled["state"] != "unsung"
+    # No list for the detected language: the digit stays, the line is still found, less alike.
+    got = align("At five we go\n", "pt", heard, None, 10.0)
+    assert got["language"] == "pt"
+    digit = got["lines"][0]
+    assert digit["state"] != "unsung"
+    assert digit["score"] < spelled["score"]
 
 
 def test_romanise_keeps_only_the_aligner_alphabet():

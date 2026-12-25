@@ -4,9 +4,13 @@ Start time of every lyric line of a finished recording, for running lyrics and S
 Runs natively on the Mac (Apple Silicon: the transcript needs MLX), one process per job.
 
 ```sh
-uv run --project align python -m align --audio take.mp3 --lyrics lyrics.txt --language de [--model-dir DIR]
+uv run --project align python -m align --audio take.mp3 --lyrics lyrics.txt --language de|auto [--model-dir DIR]
 uv run --project align pytest
 ```
+
+`--language` is a code (`de`, `pt-BR`; the region is dropped) or `auto`: Whisper then finds
+the language from the first 30 s. A code Whisper does not know is detected as well instead
+of failing. The JSON's `language` is the code the tool worked in: given, or detected.
 
 One JSON object on stdout, the log on stderr, exit 0. Unusable input (no audio, no sung line
 in the lyrics): one line on stderr, exit 1 (2 for a missing argument). Weights (Whisper
@@ -32,7 +36,8 @@ large-v3 for MLX 3.1 GB, MMS_FA 1.2 GB) are fetched on first use into `--model-d
 
 1. `lyrics.py`: `[Heading - cue]` names the section; a line wholly in parentheses is a
    backing line; `(…)` inside a line is an echo that may or may not be heard.
-2. `asr.py`: Whisper large-v3 with word times. The lyrics are not given as a prompt.
+2. `asr.py`: Whisper large-v3 with word times, in the given or the detected language. The
+   lyrics are not given as a prompt.
 3. `match.py`: one monotonic alignment of lines against heard words over the whole song. A
    line may match nothing, heard words may match no line; repeats are told apart by order.
 4. `ctc.py`: letter probabilities of the whole recording once (MMS_FA), then each heard
@@ -82,6 +87,9 @@ frames); nobody listened.
   Whisper's time as `unsure`.
 - With no heard line at all nothing is fitted: everything is `unsung`.
 - Latin scripts only: other scripts fold to nothing, are never matched or fitted.
-- Digits are spelled out up to twelve, German and English only.
+- Digits are spelled out up to twelve, German and English only; in any other language
+  (given or detected) they stay digits and match no spelled-out number.
+- `auto` listens to the first 30 s only: a long instrumental intro leaves it guessing, and
+  the guess then steers the whole transcript. A known language is better given.
 - `end` is rough: the last letter's position or Whisper's last word, cut at the next start.
 - Thresholds rest on two songs in one language.

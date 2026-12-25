@@ -15,6 +15,23 @@ _SPECIAL = {"ß": "ss", "æ": "ae", "œ": "oe", "ø": "o", "đ": "d", "ł": "l",
 
 _APOSTROPHES = "'’‘`´"
 
+# In place of a language code: the transcript finds the language out.
+AUTO = "auto"
+
+
+def base(language: str) -> str:
+    """The language of a code without its region or script, lowercase: "pt-BR" is "pt"."""
+    return language.replace("_", "-").split("-")[0].strip().lower()
+
+
+def spoken(language: str, supported) -> str | None:
+    """The code the transcript is told to listen for, None when it has to find it out itself:
+    for AUTO, and for a code it does not know, which is no reason to give up on the song."""
+    code = base(language)
+    if code == AUTO or code not in supported:
+        return None
+    return code
+
 
 def fold(text: str) -> str:
     """Lowercase, diacritics and ß folded, punctuation to spaces (apostrophes vanish).
@@ -35,8 +52,9 @@ def fold(text: str) -> str:
 
 
 def words(text: str, language: str = "") -> list[str]:
-    """Folded words; digits up to twelve spelled out in the song's language."""
-    numbers = _NUMBERS.get(language, [])
+    """Folded words; digits up to twelve spelled out in the song's language, left as digits
+    in a language without a list here."""
+    numbers = _NUMBERS.get(base(language), [])
     out = []
     for w in fold(text).split():
         if w.isdigit() and int(w) < len(numbers):

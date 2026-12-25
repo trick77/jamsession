@@ -30,6 +30,20 @@ def test_missing_audio(tmp_path):
     assert "no audio file" in done.stderr
 
 
+def test_auto_fails_on_bad_input_like_a_code(tmp_path):
+    lyrics = tmp_path / "lyrics.txt"
+    lyrics.write_text("[Intro]\n\n")
+    audio = tmp_path / "a.mp3"
+    audio.write_bytes(b"")
+    done = run("--audio", str(audio), "--lyrics", str(lyrics), "--language", "auto")
+    one_line(done)
+    assert "no sung line" in done.stderr
+    lyrics.write_text("Salome, Salome\n")
+    done = run("--audio", str(tmp_path / "none.mp3"), "--lyrics", str(lyrics), "--language", "auto")
+    one_line(done)
+    assert "no audio file" in done.stderr
+
+
 def test_missing_lyrics_file(tmp_path):
     one_line(run("--audio", str(tmp_path / "a.mp3"), "--lyrics", str(tmp_path / "none.txt"), "--language", "de"))
 

@@ -203,12 +203,6 @@ func (m *music) events(ctx context.Context, id string, since int64) (eventPage, 
 // flacPath is the song as the service's lossless file.
 func flacPath(id string) string { return "/api/sessions/" + id + "/flac" }
 
-// stemPath is one separated track at the song's level, lossless. The stems state names it as the track's "export",
-// without the format.
-func stemPath(id, name string) string {
-	return "/api/sessions/" + id + "/stems/" + name + "/audio.flac"
-}
-
 // file opens one of the service's audio files. The caller closes it.
 func (m *music) file(ctx context.Context, path string) (io.ReadCloser, error) {
 	resp, err := m.do(ctx, m.files, http.MethodGet, path, nil)
@@ -226,38 +220,4 @@ func (m *music) retake(ctx context.Context, id string, seconds float64, seed int
 	}{seconds, seed}
 	var out song
 	return out, m.call(ctx, http.MethodPost, "/api/sessions/"+id+"/retake", in, &out)
-}
-
-// stemsState is the part of a song's stems state the worker reads.
-type stemsState struct {
-	// Status of the separation: none, running, complete, failed or cancelled.
-	Status string `json:"status"`
-	Stems  []struct {
-		Name string `json:"name"`
-	} `json:"stems"`
-	// Models are the separation models installed, by name.
-	Models map[string]struct {
-		Available bool `json:"available"`
-	} `json:"models"`
-}
-
-func (st stemsState) has(name string) bool {
-	for _, s := range st.Stems {
-		if s.Name == name {
-			return true
-		}
-	}
-	return false
-}
-
-func (m *music) stems(ctx context.Context, id string) (stemsState, error) {
-	var out stemsState
-	return out, m.call(ctx, http.MethodGet, "/api/sessions/"+id+"/stems", nil, &out)
-}
-
-// separate starts a separation of id with model and returns the running state.
-func (m *music) separate(ctx context.Context, id, model string) (stemsState, error) {
-	var out stemsState
-	in := map[string]string{"model": model}
-	return out, m.call(ctx, http.MethodPost, "/api/sessions/"+id+"/stems", in, &out)
 }

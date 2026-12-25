@@ -1,4 +1,4 @@
-"""python -m align --audio <file> --lyrics <file.txt> --language de [--model-dir <dir>]"""
+"""python -m align --audio <file> --lyrics <file.txt> --language de|auto [--model-dir <dir>]"""
 
 import argparse
 import json
@@ -24,7 +24,8 @@ def run(args) -> dict:
     lyrics = Path(args.lyrics).read_text(encoding="utf-8")
     from .lyrics import parse
 
-    if not parse(lyrics, args.language):
+    # Whether a line is sung does not hang on the language, which "auto" only finds later.
+    if not parse(lyrics):
         raise ValueError("lyrics hold no sung line")
     if not Path(args.audio).is_file():
         raise ValueError(f"no audio file at {args.audio}")
@@ -45,12 +46,13 @@ def run(args) -> dict:
     if seconds < 1:
         raise ValueError(f"no audio in {args.audio}")
     started = time.monotonic()
-    heard = asr.transcribe(audio, args.language, model_dir)
+    # From here on the language is the one the transcript worked in: given, or detected.
+    heard, language = asr.transcribe(audio, args.language, model_dir)
     log.info("transcript: %d words in %.1fs", len(heard), time.monotonic() - started)
     started = time.monotonic()
     refiner = CTCRefiner(audio, model_dir)
     log.info("letter probabilities in %.1fs", time.monotonic() - started)
-    return align(lyrics, args.language, heard, refiner, seconds)
+    return align(lyrics, language, heard, refiner, seconds)
 
 
 def main() -> int:

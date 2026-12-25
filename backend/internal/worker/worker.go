@@ -1,6 +1,6 @@
 // Package worker is the Mac's side of workerapi: a thin HTTP proxy in front of the local music service. It keeps no
 // song of its own; a take's id is the service's. What it adds is the MP3 (the service's lossless file, encoded
-// here) and the render lock that keeps the Mac's other GPU tools away while a take records.
+// here) and the render lock that keeps the Mac's other GPU tools away while a take records or is listened to.
 package worker
 
 import (
@@ -36,8 +36,7 @@ type Config struct {
 	// not there, the worker cannot listen for lines and says so in /v1/info.
 	AlignDir string
 	Align    AlignFunc
-	// Poll is how often the worker asks the service about the takes the lock is held for and about a separation
-	// it waits for; 0 means 2 s.
+	// Poll is how often the worker asks the service about the takes the lock is held for; 0 means 2 s.
 	Poll time.Duration
 	Log  *slog.Logger
 }
@@ -53,16 +52,17 @@ type Server struct {
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 
-	mu       sync.Mutex
-	closed   bool
-	takes    map[string]*take
-	encodes  map[string]*encodeCall
-	lock     *os.File            // the render lock while it is ours
-	holds    int                 // record requests between taking the lock and knowing their takes
-	pending  map[string]struct{} // takes the lock is held for
-	watching bool
-	answers  map[string]*answer // record requests by their key, under way or answered
-	answered []string           // the keys of the answered ones, oldest first
+	mu        sync.Mutex
+	closed    bool
+	takes     map[string]*take
+	encodes   map[string]*encodeCall
+	lock      *os.File            // the render lock while it is ours
+	holds     int                 // record requests between taking the lock and knowing their takes
+	pending   map[string]struct{} // takes the lock is held for
+	listening bool                // the lock is held for a lines request, which shares it with no take
+	watching  bool
+	answers   map[string]*answer // record requests by their key, under way or answered
+	answered  []string           // the keys of the answered ones, oldest first
 
 	// aligning holds a value while a lines request is at work: the next one waits for the slot.
 	aligning chan struct{}
@@ -109,8 +109,8 @@ func New(cfg Config) (*Server, error) {
 	return s, nil
 }
 
-// Close stops the watcher and running encodes and frees the render lock: another tool must not find it held by a
-// worker that no longer watches its takes.
+// Close stops the watcher, running encodes and a running aligner and frees the render lock: another tool must not
+// find it held by a worker that no longer watches its takes.
 func (s *Server) Close() {
 	s.mu.Lock()
 	s.closed = true
