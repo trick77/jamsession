@@ -209,6 +209,34 @@ func TestMakeCover(t *testing.T) {
 	}
 }
 
+// "Das erste Cover, aber mit Mond": the model is shown the pictures numbered and can name the one to change.
+func TestChangeCover_anOlderPicture(t *testing.T) {
+	e := newFullEnv(t, script(
+		does(call(toolChangeCover, `{"instruction":"mit Mond","cover":4}`), call(toolChangeCover, `{"instruction":"mit Mond","cover":1}`)),
+		says("Mache ich."),
+	))
+	s, _, _ := e.written()
+	first := e.cover(s.ID, "Komm heim", store.CoverDone, false)
+	e.cover(s.ID, "Komm heim", store.CoverFailed, false) // no picture: not counted
+	e.cover(s.ID, "Komm heim", store.CoverDone, true)
+	e.say(s.ID, "Das erste Cover, aber mit Mond")
+	e.answered(s.ID, store.ItemAssistant, 1)
+
+	got := e.paint.paintings()
+	if len(got) != 1 || got[0].req.BaseID != first.ID {
+		t.Fatalf("painted %+v, want one change of the first cover %s", got, first.ID)
+	}
+	reqs := e.llm.requests()
+	if msg := reqs[0].Messages[len(reqs[0].Messages)-1].Text; !strings.Contains(msg,
+		"All covers, oldest first: 1: Ein Bus im Regen. | 2: Ein Bus im Regen. (counts)") {
+		t.Errorf("the model is not shown the covers by number: %s", msg)
+	}
+	res := toolResults(reqs[1])
+	if len(res) != 2 || !strings.Contains(res[0], "there is no cover 4; the song has 2") || !strings.Contains(res[1], "does NOT count yet") {
+		t.Errorf("function results %q", res)
+	}
+}
+
 func TestChangeCover(t *testing.T) {
 	for name, tc := range map[string]struct {
 		// covers puts the song's covers into the store and returns the one to be changed, if any.
