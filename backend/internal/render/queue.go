@@ -279,7 +279,7 @@ func (q *Queue) Run(ctx context.Context) error {
 			break
 		}
 		if ctx.Err() != nil {
-			return nil
+			return nil //nolint:nilerr // shutting down is not a failure of the queue
 		}
 		q.log.ErrorContext(ctx, "list running recordings", logging.Err(err))
 		if !sleep(ctx, retry.next()) {
