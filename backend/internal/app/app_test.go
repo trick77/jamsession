@@ -1078,6 +1078,57 @@ func TestDownload(t *testing.T) {
 	r.want(r.do(http.MethodGet, "/api/takes/nope/download", nil), http.StatusNotFound)
 }
 
+// The tag says how the take itself sounds: the music model's plan first, the style it was recorded in for the rest.
+func TestDownload_Sound(t *testing.T) {
+	r := newRig(t)
+	s := r.newSong("Die Weichen", "Nachtzug")
+	style, err := r.st.AddStyle(t.Context(), store.Style{SongID: s.ID, Summary: "loud", Caption: "loud", Genre: "Punk Rock",
+		BPM: 180, Keyscale: "B♭ major"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	get := func(styleID, plan string) tags.Tags {
+		t.Helper()
+		rec, err := r.st.AddRecording(t.Context(), s.ID, s.lyrics.ID, styleID, []int64{1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		take := rec.Takes[0]
+		take.Plan, take.Seconds = plan, 181.5
+		name := "audio/" + take.ID + ".mp3"
+		r.setAudio(take, name)
+		r.write(name, s.audio)
+		r.want(r.do(http.MethodGet, "/api/takes/"+take.ID+"/download", nil), http.StatusOK)
+		if got := r.tagger.got; got.Year != take.CreatedAt.Year() || got.Millis != 181500 {
+			t.Errorf("year %d, length %d", got.Year, got.Millis)
+		}
+		return r.tagger.got
+	}
+	if got := get(style.ID, `{"bpm":176,"keyscale":"F# minor"}`); got.Genre != "Punk Rock" || got.BPM != 176 || got.Key != "F#m" {
+		t.Errorf("with a plan: genre %q, tempo %d, key %q", got.Genre, got.BPM, got.Key)
+	}
+	if got := get(style.ID, ""); got.BPM != 180 || got.Key != "Bb" {
+		t.Errorf("without a plan: tempo %d, key %q, want the style's", got.BPM, got.Key)
+	}
+	// A style from before genres were kept opens its caption with the genre.
+	if got := get(s.style.ID, `{"keyscale":"H dur"}`); got.Genre != "Warm Folk" || got.BPM != 0 || got.Key != "" {
+		t.Errorf("an old style: genre %q, tempo %d, key %q", got.Genre, got.BPM, got.Key)
+	}
+}
+
+func TestGenreOf(t *testing.T) {
+	for caption, want := range map[string]string{
+		"":                             "",
+		"honky tonk, male tenor":       "Honky Tonk",
+		"A slow folk ballad with harp": "",
+		"Warm folk. Brushed drums":     "",
+	} {
+		if got := genreOf(store.Style{Caption: caption}); got != want {
+			t.Errorf("%q: %q, want %q", caption, got, want)
+		}
+	}
+}
+
 func TestDownload_TimedLyrics(t *testing.T) {
 	r := newRig(t)
 	s := r.newSong("Die Weichen", "Nachtzug")

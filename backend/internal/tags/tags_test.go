@@ -184,9 +184,11 @@ func TestWrite_textFrames(t *testing.T) {
 		Album:  "東京の夜",
 		Track:  7,
 		Genre:  "Indie Pop",
+		Year:   2026, BPM: 96, Key: "F#m", Millis: 181500, Language: "deu",
 	}))
 
-	if got, want := ids(frames), []string{"TIT2", "TPE1", "TALB", "TRCK", "TCON"}; !slices.Equal(got, want) {
+	if got, want := ids(frames), []string{"TIT2", "TPE1", "TPE2", "TALB", "TRCK", "TCON", "TYER", "TBPM", "TKEY",
+		"TLEN", "TLAN"}; !slices.Equal(got, want) {
 		t.Fatalf("frames = %v, want %v", got, want)
 	}
 	for id, want := range map[string]string{
@@ -195,6 +197,12 @@ func TestWrite_textFrames(t *testing.T) {
 		"TALB": "東京の夜",
 		"TRCK": "7",
 		"TCON": "Indie Pop",
+		"TPE2": "Die Ärzte & Söhne",
+		"TYER": "2026",
+		"TBPM": "96",
+		"TKEY": "F#m",
+		"TLEN": "181500",
+		"TLAN": "deu",
 	} {
 		if got := textOf(t, frames, id); got != want {
 			t.Errorf("%s = %q, want %q", id, got, want)
@@ -220,9 +228,9 @@ func TestWrite_textFrameBytes(t *testing.T) {
 }
 
 func TestWrite_onlySetFields(t *testing.T) {
-	frames, _ := parse(t, write(t, audio(10), Tags{Artist: "Solo", Track: -1, Language: "deu", CoverMIME: "image/png"}))
-	if got := ids(frames); !slices.Equal(got, []string{"TPE1"}) {
-		t.Fatalf("frames = %v, want only TPE1", got)
+	frames, _ := parse(t, write(t, audio(10), Tags{Artist: "Solo", Track: -1, Year: 12026, Language: "de", CoverMIME: "image/png"}))
+	if got := ids(frames); !slices.Equal(got, []string{"TPE1", "TPE2"}) {
+		t.Fatalf("frames = %v, want only the artist's", got)
 	}
 }
 
@@ -422,7 +430,7 @@ func TestWrite_allFrames(t *testing.T) {
 		Cover: cover, CoverMIME: "image/jpeg",
 		Synced: []Synced{{Text: "la", Millis: 1}, {Text: "\nla", Millis: 2}},
 	}))
-	want := []string{"TIT2", "TPE1", "TALB", "TRCK", "TCON", "USLT", "SYLT", "APIC"}
+	want := []string{"TIT2", "TPE1", "TPE2", "TALB", "TRCK", "TCON", "TLAN", "USLT", "SYLT", "APIC"}
 	if got := ids(frames); !slices.Equal(got, want) {
 		t.Fatalf("frames = %v, want %v", got, want)
 	}

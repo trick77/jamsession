@@ -113,6 +113,7 @@ func TestDraft(t *testing.T) {
 		"language": "DE-ch",
 		"lyrics":   messy,
 		"caption":  "  " + goodCaption + ", at 96 BPM, in A minor, 3/4 time [Chorus]\n",
+		"genre":    ` "Indie Folk" `,
 		"bpm":      "0", "keyscale": "Bb major", "beats": 3, "seconds": 12,
 	}) + "\n```")
 
@@ -134,7 +135,7 @@ func TestDraft(t *testing.T) {
 	if d.Style.Caption != goodCaption {
 		t.Errorf("caption %q, want the value words and the tag gone", d.Style.Caption)
 	}
-	if d.Style.BPM != 96 || d.Style.Keyscale != "B♭ major" || d.Style.Beats != 3 || d.Style.Seconds != 30 {
+	if d.Style.Genre != "Indie Folk" || d.Style.BPM != 96 || d.Style.Keyscale != "B♭ major" || d.Style.Beats != 3 || d.Style.Seconds != 30 {
 		t.Errorf("values %+v", d.Style)
 	}
 	if llm.calls() != 1 {

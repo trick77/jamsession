@@ -75,10 +75,12 @@ type Lyrics struct {
 //
 // Table: styles
 type Style struct {
-	ID       string `json:"id"`
-	SongID   string `json:"songId"`
-	Summary  string `json:"summary"`
-	Caption  string `json:"caption"`
+	ID      string `json:"id"`
+	SongID  string `json:"songId"`
+	Summary string `json:"summary"`
+	Caption string `json:"caption"`
+	// Genre is what a music library files the song under; empty for a style from before genres were kept.
+	Genre    string `json:"genre"`
 	BPM      int    `json:"bpm"`
 	Keyscale string `json:"keyscale"`
 	Beats    int    `json:"beats"`

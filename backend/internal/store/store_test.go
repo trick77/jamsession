@@ -99,7 +99,7 @@ func TestVersions(t *testing.T) {
 
 	l1 := must[Lyrics](t)(s.AddLyrics(ctx, song.ID, "[Verse 1]\nEins", "de"))
 	l2 := must[Lyrics](t)(s.AddLyrics(ctx, song.ID, "[Verse 1]\nZwei", "de"))
-	st := must[Style](t)(s.AddStyle(ctx, Style{SongID: song.ID, Summary: "eher langsam", Caption: "slow folk", BPM: 84,
+	st := must[Style](t)(s.AddStyle(ctx, Style{SongID: song.ID, Summary: "eher langsam", Caption: "slow folk", Genre: "Folk", BPM: 84,
 		Keyscale: "A minor", Beats: 4, Seconds: 180}))
 	if got := must[Lyrics](t)(s.Lyrics(ctx, l1.ID)); got != l1 {
 		t.Fatalf("Lyrics: got %#v, want %#v", got, l1)
