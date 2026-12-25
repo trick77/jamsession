@@ -19,7 +19,7 @@ function strings(value: unknown): string[] {
     : [];
 }
 
-// The markers a "user" item was sent with.
+// The markers a "user" item was sent with, or the ones a "note" item's fix is sent with.
 export function marksOf(item: Item): Mark[] {
   const marks = parse(item.data).marks;
   if (!Array.isArray(marks)) return [];

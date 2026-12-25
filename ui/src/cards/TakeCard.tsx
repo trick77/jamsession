@@ -15,12 +15,14 @@ import { useSong } from "../song/context";
 import { Badge, Card, Current, MainAction } from "./Card";
 import { Wave } from "./Wave";
 
-// A finished recording: the first take that can be heard, the others behind "n weitere anhören".
+// A recording that can be heard: the first such take, the others behind "n weitere anhören".
 export function TakeCard(props: {
   item: Item;
   recording: Recording;
   // The recording's takes that have audio; at least one.
   takes: Take[];
+  // One quiet line when the recording ended before all its takes were made.
+  rest?: string;
 }) {
   const { thread, act, send, mark } = useSong();
   const { recording, takes } = props;
@@ -182,6 +184,7 @@ export function TakeCard(props: {
           </button>
         </span>
       </div>
+      {props.rest && <p className="note">{props.rest}</p>}
       {more && (
         <>
           <div className="takes">

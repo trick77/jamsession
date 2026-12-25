@@ -44,8 +44,8 @@ export function song(over: Partial<Song> = {}): Song {
   };
 }
 
-export function lyrics(id: string, body: string): Lyrics {
-  return { id, songId: "s1", body, language: "de", createdAt: NEVER };
+export function lyrics(id: string, body: string, baseId = ""): Lyrics {
+  return { id, songId: "s1", baseId, body, language: "de", createdAt: NEVER };
 }
 
 export function style(over: Partial<Style> = {}): Style {
@@ -125,10 +125,11 @@ export function thread(over: Partial<Thread> = {}): Thread {
   return {
     song: song(),
     items: [],
-    lyrics: [lyrics("l1", BODY_1), lyrics("l2", BODY_2)],
+    lyrics: [lyrics("l1", BODY_1), lyrics("l2", BODY_2, "l1")],
     styles: [style()],
     recordings: [recording()],
     exclusions: [],
+    answering: false,
     ...over,
   };
 }

@@ -166,6 +166,8 @@ export const copy = {
   recording: {
     cancelled: "Diese Aufnahme wurde abgebrochen.",
     failed: "Die Aufnahme hat nicht geklappt.",
+    restCancelled: "Der Rest wurde abgebrochen.",
+    restFailed: "Der Rest hat nicht geklappt.",
     retryMessage: "Bitte nochmal aufnehmen.",
   },
 
