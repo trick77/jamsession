@@ -327,7 +327,7 @@ func (s *Server) refresh(ctx context.Context, id string) (workerapi.Take, error)
 			s.adopt(id)
 		}
 	}
-	out :=workerapi.Take{ID: id, Status: t.status, Seed: t.seed, Plan: t.plan, Seconds: t.secs}
+	out := workerapi.Take{ID: id, Status: t.status, Seed: t.seed, Plan: t.plan, Seconds: t.secs}
 	switch {
 	case t.status == workerapi.StatusRunning:
 		out.Stage, out.Fraction = t.stage, t.frac

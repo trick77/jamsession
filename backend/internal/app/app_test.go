@@ -150,10 +150,10 @@ func (f *fakeTagger) write(dst io.Writer, src io.Reader, t tags.Tags) error {
 }
 
 type rig struct {
-	t       *testing.T
-	st      *store.Store
-	talker  *fakeTalker
-	rec     *fakeRecorder
+	t      *testing.T
+	st     *store.Store
+	talker *fakeTalker
+	rec    *fakeRecorder
 	// cancels is what the talker and the recorder were asked to stop, in order.
 	cancels *callLog
 	hub     *countingHub
