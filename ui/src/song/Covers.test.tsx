@@ -187,19 +187,28 @@ test("misspelt lettering is named, with the one way to correct it", async () => 
         cover({ read: "NACHTZUG NACH CHOR" }),
         // Spelt right, only set differently.
         cover({ id: "c2", read: "NACHTZUG\nNACH  CHUR" }),
-        // Nothing could be read.
-        cover({ id: "c3", read: "" }),
+        // Never looked at.
+        cover({ id: "c3", read: "", hue: -1 }),
+        // Looked at, and the writing is gone.
+        cover({ id: "c4", read: "" }),
       ],
       items: [
         item("cover", { ref: "c1" }),
         item("cover", { ref: "c2" }),
         item("cover", { ref: "c3" }),
+        item("cover", { ref: "c4" }),
       ],
     }),
   );
-  const [wrong, right, unread] = await screen.findAllByRole("article", {
+  const [wrong, right, unread, wiped] = await screen.findAllByRole("article", {
     name: "Cover",
   });
+  expect(
+    within(wiped).getByText(
+      "Auf dem Bild fehlt die Schrift «Nachtzug nach Chur».",
+    ),
+  ).toBeVisible();
+  expect(within(unread).queryByText(/Auf dem Bild fehlt/)).toBeNull();
   expect(
     within(wrong).getByText(
       "Auf dem Bild steht «NACHTZUG NACH CHOR» statt «Nachtzug nach Chur».",

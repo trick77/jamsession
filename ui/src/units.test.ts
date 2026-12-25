@@ -1,4 +1,5 @@
 import { expect, test } from "vitest";
+import { copy } from "./copy";
 import { lettering } from "./Cover";
 import { heights } from "./cards/Wave";
 import { clock, facts, keyName } from "./format";
@@ -84,8 +85,15 @@ test("letterings are compared whatever their case and spacing", () => {
   expect(misspelt(cover({ read: " NACHTZUG NACH CHOR " }))).toBe(
     "NACHTZUG NACH CHOR",
   );
-  // Nothing read, or nothing to spell: nothing to say.
-  expect(misspelt(cover({ read: "" }))).toBeNull();
+  // Looked at and nothing written: the writing is missing. Never looked at, or nothing to spell: nothing to say.
+  expect(misspelt(cover({ read: "" }))).toBe("");
+  expect(misspelt(cover({ read: "", hue: -1 }))).toBeNull();
+  expect(copy.cover.misspelt("", "Salome")).toBe(
+    "Auf dem Bild fehlt die Schrift «Salome».",
+  );
+  expect(copy.cover.fixLetteringMessage("", "Salome")).toBe(
+    "Auf dem Cover fehlt die Schrift «Salome». Bitte ergänzen.",
+  );
   expect(misspelt(cover({ lettering: "", read: "Zufall" }))).toBeNull();
   expect(isMaking(cover({ status: "queued" }))).toBe(true);
   expect(isMaking(cover({ status: "running" }))).toBe(true);
