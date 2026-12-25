@@ -9,7 +9,6 @@ import (
 
 	"github.com/trick77/toolkit/llmwire"
 
-	"github.com/trick77/jamsession/backend/internal/api"
 	"github.com/trick77/jamsession/backend/internal/store"
 	"github.com/trick77/jamsession/backend/internal/studio"
 )
@@ -36,11 +35,6 @@ const (
 	defaultVariants = 3
 	maxVariants     = 8
 	baseLatest      = "latest"
-	// searchSuffix turns a name into a search for how it sounds; the name alone finds shops and lyrics.
-	searchSuffix = " musical style instrumentation production"
-	// perSearch is how many pages of one search go on to the studio, so that a second search is not crowded out
-	// by the first.
-	perSearch = 4
 )
 
 // object is the schema of a function's arguments. "required" is left out when nothing is: JSON Schema wants an
@@ -60,7 +54,7 @@ func boolean(desc string) map[string]any {
 }
 
 const sheetParam = `A style sheet to write the sound from: the sheet id look_up_style answered, or the name of ` +
-	`a saved style sheet.`
+	`a style sheet that is kept.`
 
 var baseParam = map[string]any{
 	"type": "string", "enum": []string{"current", baseLatest},
@@ -77,9 +71,10 @@ var tools = []llmwire.Tool{
 		Parameters: object([]string{"idea"}, map[string]any{
 			"idea":  str("What the song should be, with every detail the person gave: subject, mood, genre, language, voice."),
 			"sheet": str(sheetParam),
-			"like": str(`A song, artist or genre the person names as the model for the sound ("Nachtzug nach Chur ` +
-				`von den Gleisarbeitern"); it is looked up first. Not together with sheet.`),
-			"like_is_song": boolean("True when like names one particular song."),
+			"like": str(`Only when the person's message itself names a song, artist or genre as the model for the ` +
+				`sound ("klingt wie Kraftwerk"): what they named, and nothing else. Never what the song is about, ` +
+				`never the artist the song goes under. Not together with sheet.`),
+			"like_is_song": boolean("True when the person names one particular song as the model."),
 			"no_recording": boolean(`True only when the person said not to record yet ("noch nicht aufnehmen").`),
 			"no_cover":     boolean(`True only when the person said they want no cover (yet).`),
 		}),
@@ -106,7 +101,8 @@ var tools = []llmwire.Tool{
 	},
 	{
 		Name: toolLookUpStyle,
-		Description: "Find out how a named song, artist or genre sounds and put it on a card as a style sheet. " +
+		Description: "Put how a song, artist or genre sounds on a card as a style sheet: the one kept for it, " +
+			"else one written now and kept. Only for what the person named as the model for the sound. " +
 			"It changes nothing about the song: pass the sheet on to change_style or write_song.",
 		Parameters: object([]string{"query"}, map[string]any{
 			"query": str(`What the person named, and nothing else: the song with who it is by, the artist, or the genre.`),
@@ -550,62 +546,24 @@ func (t *turn) sheetFor(th store.Thread, a writeSongArgs) (*store.Sheet, string,
 	return &sheet, fmt.Sprintf("How %q sounds is on a card (%s) and the sound is written from it.%s", sheet.Name, sheet.Summary, web), nil
 }
 
-// lookUp finds out how what the query names sounds and puts the sheet on a card. web is a remark for the model
-// when the sheet was written without the web. A search that fails never fails the look-up: the sheet is then
-// written from what the writing model knows.
-func (t *turn) lookUp(query string, song bool) (sheet store.Sheet, web string, err error) {
-	results, web, err := t.searchFor(query, song)
-	if err != nil {
-		return store.Sheet{}, "", err
-	}
-	written, err := t.c.studio.StyleSheet(t.ctx, studio.SheetRequest{SongID: t.songID, Query: query, Results: results})
-	if err != nil {
-		return store.Sheet{}, "", err
-	}
-	sheet, err = t.c.store.AddSheet(t.ctx, store.Sheet{
-		SongID: t.songID, Name: written.Name, Summary: written.Summary, Traits: written.Traits, Sources: written.Sources,
-	})
+// lookUp finds the reference for what the query names and puts it on a card. note is a remark for the model about
+// where it came from, when that is worth a word to the person.
+func (t *turn) lookUp(query string, song bool) (sheet store.Sheet, note string, err error) {
+	sheet, fresh, err := t.c.reference(t.ctx, t.songID, query, song)
 	if err != nil {
 		return store.Sheet{}, "", err
 	}
 	if err := t.card(store.ItemSheet, sheet.ID); err != nil {
 		return store.Sheet{}, "", err
 	}
-	return sheet, web, nil
-}
-
-// searchFor asks the web how what the query names sounds: once for the sound, and for a song once more for the
-// song itself. web says, for the model, why there are no pages when there are none. Only the turn being stopped
-// is an error.
-func (t *turn) searchFor(query string, song bool) (results []api.SearchResult, web string, err error) {
-	const unsearched = ", so it was written from what is generally known."
-	if t.c.search == nil {
-		return nil, " The web cannot be searched here" + unsearched, nil
-	}
-	queries := []string{query + searchSuffix}
-	if song {
-		queries = append(queries, query) // the page about the song rather than about its genre
-	}
-	failed := 0
-	for _, q := range queries {
-		found, err := t.c.search.Search(t.ctx, q)
-		if err != nil {
-			if t.ctx.Err() != nil {
-				return nil, "", err
-			}
-			failed++
-			t.c.log.WarnContext(t.ctx, "chat: web search failed", "song", t.songID, "err", err)
-			continue
-		}
-		results = append(results, found[:min(len(found), perSearch)]...)
-	}
 	switch {
-	case len(results) > 0:
-		return results, "", nil
-	case failed == len(queries):
-		return nil, " The web search did not work" + unsearched, nil
+	case song && sheet.Kind == store.SheetArtist:
+		note = " The song itself is not known, so this is how the artist sounds; say so in a few words."
+	case fresh && !sheet.Known:
+		note = ` This is a guess: the thing is not well known here. Say so in a few words; with "Search the web" on ` +
+			`the card the person can have it read up.`
 	}
-	return nil, " The web search found nothing" + unsearched, nil
+	return sheet, note, nil
 }
 
 // lookUpStyle is lookUp as the model calls it: the answer hands the sheet on to the function that uses it.
@@ -626,27 +584,18 @@ func (t *turn) lookUpStyle(query string, song bool) (string, error) {
 		sheet.Name, sheet.Summary, sheet.ID, web, next), nil
 }
 
-// resolveSheet finds the style sheet the model means: one of this thread by its id or its name, else a saved one
-// by its name. Only the whole name counts: "Queen" must not find "Queens of the Stone Age", it is looked up
-// instead. The newest of several wins.
+// resolveSheet finds the reference the model means: one of this thread by its id, else any that is kept under
+// that name. Only the whole name counts: "Queen" must not find "Queens of the Stone Age", it is looked up
+// instead. One that holds a song's words and nothing about its sound is none to write a sound from.
 func (t *turn) resolveSheet(th store.Thread, ref string) (store.Sheet, bool, error) {
-	saved, err := t.c.store.SavedSheets(t.ctx)
-	if err != nil {
+	if i := slices.IndexFunc(th.Sheets, func(sh store.Sheet) bool { return sh.ID == ref }); i >= 0 && th.Sheets[i].Traits != "" {
+		return th.Sheets[i], true, nil
+	}
+	sheet, ok, err := t.c.store.FindSheet(t.ctx, store.SheetKey(ref))
+	if err != nil || !ok || sheet.Traits == "" {
 		return store.Sheet{}, false, err
 	}
-	// Both lists newest first; the thread's come first.
-	sheets := slices.Clone(th.Sheets)
-	slices.Reverse(sheets)
-	sheets = append(sheets, saved...)
-	for _, match := range []func(store.Sheet) bool{
-		func(sh store.Sheet) bool { return sh.ID == ref },
-		func(sh store.Sheet) bool { return sameText(sh.Name, ref) },
-	} {
-		if i := slices.IndexFunc(sheets, match); i >= 0 {
-			return sheets[i], true, nil
-		}
-	}
-	return store.Sheet{}, false, nil
+	return sheet, true, t.c.store.UseSheet(t.ctx, sheet.ID)
 }
 
 // knownSheets names the style sheets the model can pass, for a refusal it can act on.
@@ -655,9 +604,11 @@ func (t *turn) knownSheets(th store.Thread) string {
 	for _, sh := range th.Sheets {
 		names = append(names, fmt.Sprintf("%q (sheet id %s)", sh.Name, sh.ID))
 	}
-	if saved, err := t.c.store.SavedSheets(t.ctx); err == nil {
-		for _, sh := range saved {
-			names = append(names, fmt.Sprintf("%q (saved)", sh.Name))
+	if kept, err := t.kept(); err == nil {
+		for _, sh := range kept {
+			if !slices.ContainsFunc(th.Sheets, func(have store.Sheet) bool { return have.ID == sh.ID }) {
+				names = append(names, fmt.Sprintf("%q (kept)", sh.Name))
+			}
 		}
 	}
 	if len(names) == 0 {

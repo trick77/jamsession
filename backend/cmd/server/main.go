@@ -126,7 +126,7 @@ func serve() error {
 	if tavilyKey != "" {
 		conf.Searcher = searcher{tavily.New(tavilyKey)}
 	} else {
-		log.Warn("no BACKEND_TAVILY_API_KEY: styles are written without a web look-up")
+		log.Warn("no BACKEND_TAVILY_API_KEY: references cannot be read up on the web")
 	}
 	talker := chat.New(conf)
 	suggest := ideas.New(ctx, st, writer, log)
@@ -150,7 +150,7 @@ func serve() error {
 
 	a := &app.App{
 		Store: st, Talker: talker, Recorder: queue, Events: hub, DataDir: dataDir, Tag: tags.Write, Log: log,
-		Artists: chat.NewArtists(st, writer, hub), Ideas: suggest,
+		Artists: chat.NewArtists(st, writer, hub), Ideas: suggest, References: talker,
 	}
 	// Set only when there is one: a nil pointer in the interface would not be nil to the handlers.
 	if painter != nil {

@@ -13,6 +13,7 @@ import (
 
 	"github.com/trick77/jamsession/backend/internal/api"
 	"github.com/trick77/jamsession/backend/internal/store"
+	"github.com/trick77/jamsession/backend/internal/studio"
 )
 
 // lazy answers with the steps in order. Each is made when its turn comes, from the request it answers, so a step
@@ -59,6 +60,7 @@ func TestLookUpStyle(t *testing.T) {
 		},
 		fixed(says("Der neue Stil liegt bereit.")),
 	))
+	e.studio.sheet = func(sh *studio.Sheet) { sh.Kind = store.SheetSong }
 	s, _, style := e.written()
 	e.say(s.ID, "Mach es im Stil von Nachtzug nach Chur von den Gleisarbeitern")
 
@@ -66,23 +68,20 @@ func TestLookUpStyle(t *testing.T) {
 	if got, want := kinds(th), "user sheet style assistant"; got != want {
 		t.Fatalf("thread %q, want %q", got, want)
 	}
-	// Two searches: how it sounds, and the song itself.
-	if got, want := e.search.asked(), []string{query + searchSuffix, query}; !slices.Equal(got, want) {
-		t.Errorf("searches %q, want %q", got, want)
+	// The web is never asked by itself: the sheet is written from what the model knows.
+	if got := e.search.asked(); len(got) != 0 {
+		t.Errorf("searches %q, want none", got)
 	}
-	if len(e.studio.sheets) != 1 {
-		t.Fatalf("style sheets written %d, want 1", len(e.studio.sheets))
-	}
-	sr := e.studio.sheets[0]
-	if sr.SongID != s.ID || sr.Query != query || len(sr.Results) != 2*perSearch {
-		t.Errorf("sheet request: song %q, query %q, %d results; want %d of each search", sr.SongID, sr.Query, len(sr.Results), perSearch)
+	asked := e.studio.sheetRequests()
+	if len(asked) != 1 || asked[0].SongID != s.ID || asked[0].Query != query || len(asked[0].Results) != 0 {
+		t.Fatalf("sheet requests %+v, want one for the query, without pages", asked)
 	}
 	if len(th.Sheets) != 1 {
 		t.Fatalf("sheets in the thread %d, want 1", len(th.Sheets))
 	}
 	sheet := th.Sheets[0]
-	if sheet.SongID != s.ID || sheet.Name != query || sheet.Summary != "Klingt ruhig und weit." || sheet.Traits != theTraits ||
-		len(sheet.Sources) != 2*perSearch || sheet.Sources[0] != (store.Source{Title: "Seite eins", URL: "https://example.org/1"}) || sheet.Saved {
+	if sheet.SongID != s.ID || sheet.Kind != store.SheetSong || sheet.Name != query || sheet.Key != store.SheetKey(query) ||
+		sheet.Summary != "Calm and wide." || sheet.Traits != theTraits || !sheet.Known || len(sheet.Sources) != 0 || sheet.Saved {
 		t.Errorf("stored sheet %+v", sheet)
 	}
 	if th.Items[1].Ref != sheet.ID {
@@ -92,7 +91,8 @@ func TestLookUpStyle(t *testing.T) {
 	reqs := e.llm.requests()
 	looked := toolResults(reqs[1])
 	if len(looked) != 1 || !strings.Contains(looked[0], "(sheet id "+sheet.ID+")") || !strings.Contains(looked[0], sheet.Summary) ||
-		!strings.Contains(looked[0], `now call change_style with sheet "`+sheet.ID+`"`) || strings.Contains(looked[0], "generally known") {
+		!strings.Contains(looked[0], `now call change_style with sheet "`+sheet.ID+`"`) ||
+		strings.Contains(looked[0], "guess") || strings.Contains(looked[0], "not known") {
 		t.Errorf("look-up result %q", looked)
 	}
 	// The sheet reaches the studio and the style that comes of it names it.
@@ -117,50 +117,130 @@ func TestLookUpStyle(t *testing.T) {
 	}
 }
 
-func TestLookUpStyle_withoutTheWeb(t *testing.T) {
-	for name, tc := range map[string]struct {
-		search *fakeSearcher
-		want   string
-	}{
-		"no search":      {nil, "The web cannot be searched here"},
-		"search fails":   {&fakeSearcher{err: errors.New("quota")}, "The web search did not work"},
-		"nothing found":  {&fakeSearcher{}, "The web search found nothing"},
-		"an artist only": {&fakeSearcher{found: []api.SearchResult{{Title: "a", URL: "https://example.org/a"}}}, ""},
-	} {
-		t.Run(name, func(t *testing.T) {
-			e := newEnvWith(t, script(does(call(toolLookUpStyle, `{"query":"Die Gleisarbeiter"}`), call(toolLookUpStyle, `{"query":" "}`)), says("Gefunden.")), nil, tc.search)
-			s, _, _ := e.written()
-			e.say(s.ID, "wie die Gleisarbeiter")
+// lookUps answers one message per query with a look-up of it.
+func lookUps(queries ...string) func(context.Context, llmwire.ChatRequest) (*llmwire.ChatResponse, error) {
+	var steps []*llmwire.ChatResponse
+	for _, q := range queries {
+		steps = append(steps, does(call(toolLookUpStyle, q)), says("Gefunden."))
+	}
+	return script(steps...)
+}
 
-			// A search that cannot be had never fails the turn: the sheet is written without it.
-			th := e.answered(s.ID, store.ItemAssistant, 1)
-			if got, want := kinds(th), "user sheet assistant"; got != want {
-				t.Fatalf("thread %q, want %q", got, want)
-			}
-			res := toolResults(e.llm.requests()[1])
-			if len(res) != 2 || !strings.Contains(res[0], "sheet id "+th.Sheets[0].ID) || !strings.Contains(res[1], "NOT DONE: nothing to look up") {
-				t.Fatalf("results %q", res)
-			}
-			if tc.want == "" {
-				if strings.Contains(res[0], "generally known") || len(e.studio.sheets[0].Results) != 1 {
-					t.Errorf("result %q, %d results", res[0], len(e.studio.sheets[0].Results))
-				}
-				// No song was named: one search.
-				if got := e.search.asked(); len(got) != 1 {
-					t.Errorf("searches %q, want one", got)
-				}
-				return
-			}
-			if !strings.Contains(res[0], tc.want) || !strings.Contains(res[0], "generally known") {
-				t.Errorf("result %q does not say %q", res[0], tc.want)
-			}
-			if got := e.studio.sheets[0].Results; len(got) != 0 {
-				t.Errorf("results passed on: %+v", got)
-			}
-			if len(th.Sheets[0].Sources) != 0 {
-				t.Errorf("sources %+v", th.Sheets[0].Sources)
-			}
-		})
+// A reference is written once. Every song after that finds it, however the name is spelt, and nothing is asked.
+func TestLookUpStyle_keptIsFoundAgain(t *testing.T) {
+	e := newFullEnv(t, lookUps(`{"query":"Die Gleisarbeiter"}`, `{"query":" die GLEISARBEITER! "}`, `{"query":" "}`))
+	first, _, _ := e.written()
+	e.say(first.ID, "wie die Gleisarbeiter")
+	made := e.answered(first.ID, store.ItemAssistant, 1).Sheets[0]
+
+	second, _, _ := e.written()
+	e.say(second.ID, "wie die Gleisarbeiter")
+	th := e.answered(second.ID, store.ItemAssistant, 1)
+	if got, want := kinds(th), "user sheet assistant"; got != want {
+		t.Fatalf("thread %q, want %q", got, want)
+	}
+	if len(th.Sheets) != 1 || th.Sheets[0].ID != made.ID {
+		t.Fatalf("the second song shows %+v, want the reference of the first, %s", th.Sheets, made.ID)
+	}
+	if n := len(e.studio.sheetRequests()); n != 1 {
+		t.Errorf("style sheets written %d, want the one of the first song", n)
+	}
+	if all, _ := e.st.Sheets(t.Context()); len(all) != 1 || !all[0].UsedAt.After(made.UsedAt) && !all[0].UsedAt.Equal(made.UsedAt) {
+		t.Errorf("references %+v, want the one, used again", all)
+	}
+	if res := toolResults(e.llm.requests()[3]); len(res) != 1 || !strings.Contains(res[0], "(sheet id "+made.ID+")") {
+		t.Errorf("result %q", res)
+	}
+
+	// Nothing to look up is refused before anything is asked.
+	e.say(second.ID, "und jetzt?")
+	e.answered(second.ID, store.ItemAssistant, 2)
+	if res := toolResults(e.llm.requests()[5]); len(res) != 1 || !strings.Contains(res[0], "NOT DONE: nothing to look up") {
+		t.Errorf("result %q", res)
+	}
+}
+
+// The model names what it described in its own spelling. What is kept under that name is found by it, and the
+// wording that was asked for leads there from then on.
+func TestLookUpStyle_anotherWordingLeadsToTheSame(t *testing.T) {
+	e := newFullEnv(t, lookUps(`{"query":"Gleisarbeiter"}`, `{"query":"gleisarbeiter"}`, `{"query":"die Band Gleisarbeiter"}`, `{"query":"die band gleisarbeiter"}`))
+	e.studio.sheet = func(sh *studio.Sheet) { sh.Name = "Die Gleisarbeiter" }
+	s, _, _ := e.written()
+	for i := range 4 {
+		e.say(s.ID, "wie die Gleisarbeiter")
+		e.answered(s.ID, store.ItemAssistant, i+1)
+	}
+	all, err := e.st.Sheets(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(all) != 1 || all[0].Name != "Die Gleisarbeiter" || all[0].Key != "die gleisarbeiter" ||
+		!slices.Equal(all[0].Aliases, []string{"gleisarbeiter", "die band gleisarbeiter"}) {
+		t.Fatalf("references %+v, want one under the model's name, found by both wordings", all)
+	}
+	// Written for the first wording, and once more for the third, which nothing led from yet.
+	var queries []string
+	for _, r := range e.studio.sheetRequests() {
+		queries = append(queries, r.Query)
+	}
+	if want := []string{"Gleisarbeiter", "die Band Gleisarbeiter"}; !slices.Equal(queries, want) {
+		t.Errorf("style sheets written for %q, want %q", queries, want)
+	}
+}
+
+// A song the model does not know is described as its artist. The model is told, and the song's wording does not
+// lead to the artist: the song can still be looked up for itself.
+func TestLookUpStyle_unknownSongIsItsArtist(t *testing.T) {
+	const song = `{"query":"Nachtzug nach Chur von den Gleisarbeitern","song":true}`
+	e := newFullEnv(t, lookUps(song, song))
+	e.studio.sheet = func(sh *studio.Sheet) { sh.Name = "Die Gleisarbeiter" }
+	s, _, _ := e.written()
+	for i := range 2 {
+		e.say(s.ID, "wie Nachtzug nach Chur")
+		e.answered(s.ID, store.ItemAssistant, i+1)
+	}
+	all, err := e.st.Sheets(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(all) != 1 || all[0].Kind != store.SheetArtist || all[0].Name != "Die Gleisarbeiter" || len(all[0].Aliases) != 0 {
+		t.Fatalf("references %+v, want the artist alone, without the song's wording", all)
+	}
+	if n := len(e.studio.sheetRequests()); n != 2 {
+		t.Errorf("style sheets written %d, want one per asking: the song is not kept", n)
+	}
+	for _, i := range []int{1, 3} {
+		if res := toolResults(e.llm.requests()[i]); len(res) != 1 || !strings.Contains(res[0], "The song itself is not known") ||
+			!strings.Contains(res[0], `How "Die Gleisarbeiter" sounds`) {
+			t.Errorf("result %q does not say that the artist is described", res)
+		}
+	}
+	if got := e.search.asked(); len(got) != 0 {
+		t.Errorf("searches %q, want none", got)
+	}
+}
+
+// What the model only guesses at is kept as a guess and said to be one; reading it up is the person's choice.
+func TestLookUpStyle_aGuessIsSaid(t *testing.T) {
+	e := newFullEnv(t, lookUps(`{"query":"Die Gleisarbeiter"}`, `{"query":"Die Gleisarbeiter"}`))
+	e.studio.sheet = func(sh *studio.Sheet) { sh.Known = false }
+	s, _, _ := e.written()
+	e.say(s.ID, "wie die Gleisarbeiter")
+	th := e.answered(s.ID, store.ItemAssistant, 1)
+	if len(th.Sheets) != 1 || th.Sheets[0].Known {
+		t.Fatalf("sheets %+v, want one kept as a guess", th.Sheets)
+	}
+	if res := toolResults(e.llm.requests()[1]); len(res) != 1 || !strings.Contains(res[0], "This is a guess") || !strings.Contains(res[0], `"Search the web"`) {
+		t.Errorf("result %q does not say it is a guess", res)
+	}
+	if got := e.search.asked(); len(got) != 0 {
+		t.Errorf("searches %q, want none", got)
+	}
+	// Found again it is not news any more.
+	e.say(s.ID, "nochmal")
+	e.answered(s.ID, store.ItemAssistant, 2)
+	if res := toolResults(e.llm.requests()[3]); len(res) != 1 || strings.Contains(res[0], "guess") {
+		t.Errorf("result for a kept guess %q", res)
 	}
 }
 
@@ -173,9 +253,97 @@ func TestLookUpStyle_studioFails(t *testing.T) {
 	if got, want := kinds(th), "user note"; got != want {
 		t.Fatalf("thread %q, want %q", got, want)
 	}
-	if len(th.Sheets) != 0 {
-		t.Errorf("a sheet was stored: %+v", th.Sheets)
+	if all, _ := e.st.Sheets(t.Context()); len(th.Sheets) != 0 || len(all) != 0 {
+		t.Errorf("a sheet was stored: %+v", all)
 	}
+}
+
+func TestReadUp(t *testing.T) {
+	guess := func(e *env, kind, name string) store.Sheet {
+		t.Helper()
+		sh, err := e.st.AddSheet(t.Context(), store.Sheet{Kind: kind, Name: name, Summary: "Vague.", Traits: "some kind of rock music, probably"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sh
+	}
+
+	t.Run("read from the pages found", func(t *testing.T) {
+		e := newFullEnv(t, script())
+		e.studio.sheet = func(sh *studio.Sheet) { sh.Kind, sh.Name, sh.Known = store.SheetArtist, "Another Name", false }
+		sh := guess(e, store.SheetSong, "Nachtzug nach Chur by Die Gleisarbeiter")
+		got, err := e.chat.ReadUp(t.Context(), sh.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// A song is searched twice: how it sounds, and the song itself.
+		if asked, want := e.search.asked(), []string{sh.Name + searchSuffix, sh.Name}; !slices.Equal(asked, want) {
+			t.Errorf("searches %q, want %q", asked, want)
+		}
+		if reqs := e.studio.sheetRequests(); len(reqs) != 1 || reqs[0].Query != sh.Name || len(reqs[0].Results) != 2*perSearch {
+			t.Errorf("sheet requests %+v, want one with %d pages of each search", reqs, perSearch)
+		}
+		// Its name and key stay; what it says is new, and read from pages it is no guess.
+		if got.ID != sh.ID || got.Name != sh.Name || got.Key != sh.Key || got.Kind != store.SheetArtist || got.Summary != "Calm and wide." ||
+			got.Traits != theTraits || !got.Known || len(got.Sources) != 2*perSearch ||
+			got.Sources[0] != (store.Source{Title: "Seite eins", URL: "https://example.org/1"}) {
+			t.Errorf("read up: %+v", got)
+		}
+	})
+
+	t.Run("an artist is searched once", func(t *testing.T) {
+		e := newFullEnv(t, script())
+		sh := guess(e, store.SheetArtist, "Die Gleisarbeiter")
+		if _, err := e.chat.ReadUp(t.Context(), sh.ID); err != nil {
+			t.Fatal(err)
+		}
+		if asked := e.search.asked(); !slices.Equal(asked, []string{sh.Name + searchSuffix}) {
+			t.Errorf("searches %q", asked)
+		}
+	})
+
+	for name, tc := range map[string]struct {
+		search *fakeSearcher
+		want   error
+	}{
+		"no search":     {nil, api.ErrNoSearch},
+		"search fails":  {&fakeSearcher{err: errors.New("quota")}, api.ErrNothingFound},
+		"nothing found": {&fakeSearcher{}, api.ErrNothingFound},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnvWith(t, script(), nil, tc.search)
+			sh := guess(e, store.SheetArtist, "Die Gleisarbeiter")
+			if _, err := e.chat.ReadUp(t.Context(), sh.ID); !errors.Is(err, tc.want) {
+				t.Fatalf("ReadUp: %v, want %v", err, tc.want)
+			}
+			// The reference stays as it was, and nothing is written from no pages.
+			if got, err := e.st.Sheet(t.Context(), sh.ID); err != nil || got.Summary != "Vague." || got.Known {
+				t.Errorf("the reference after a search that gave nothing: %+v, %v", got, err)
+			}
+			if n := len(e.studio.sheetRequests()); n != 0 {
+				t.Errorf("style sheets written %d, want none", n)
+			}
+		})
+	}
+
+	t.Run("an unknown reference", func(t *testing.T) {
+		e := newFullEnv(t, script())
+		if _, err := e.chat.ReadUp(t.Context(), "nope"); !errors.Is(err, store.ErrNotFound) {
+			t.Errorf("ReadUp: %v, want ErrNotFound", err)
+		}
+	})
+
+	t.Run("the studio fails", func(t *testing.T) {
+		e := newFullEnv(t, script())
+		e.studio.sheetErr = errors.New("upstream down")
+		sh := guess(e, store.SheetArtist, "Die Gleisarbeiter")
+		if _, err := e.chat.ReadUp(t.Context(), sh.ID); err == nil {
+			t.Fatal("ReadUp succeeded although the studio failed")
+		}
+		if got, _ := e.st.Sheet(t.Context(), sh.ID); got.Summary != "Vague." {
+			t.Errorf("the reference was rewritten: %+v", got)
+		}
+	})
 }
 
 func TestWriteSong_inTheStyleOf(t *testing.T) {
@@ -190,8 +358,8 @@ func TestWriteSong_inTheStyleOf(t *testing.T) {
 		if got, want := kinds(th), "user sheet names lyrics style assistant"; got != want {
 			t.Fatalf("thread %q, want %q", got, want)
 		}
-		if got := e.search.asked(); !slices.Equal(got, []string{"Die Gleisarbeiter" + searchSuffix}) {
-			t.Errorf("searches %q", got)
+		if got := e.search.asked(); len(got) != 0 {
+			t.Errorf("searches %q, want none", got)
 		}
 		sheet := th.Sheets[0]
 		if d := e.studio.drafts[0]; d.Sheet == nil || d.Sheet.ID != sheet.ID || d.Sheet.Traits != theTraits {
@@ -218,8 +386,8 @@ func TestWriteSong_inTheStyleOf(t *testing.T) {
 		if got, want := kinds(th), "user names lyrics style assistant"; got != want {
 			t.Fatalf("thread %q, want %q", got, want)
 		}
-		if len(e.search.asked()) != 2 || e.studio.drafts[0].Sheet != nil || th.Styles[0].SheetID != "" {
-			t.Errorf("searches %q, draft sheet %+v, style %+v", e.search.asked(), e.studio.drafts[0].Sheet, th.Styles[0])
+		if e.studio.drafts[0].Sheet != nil || th.Styles[0].SheetID != "" {
+			t.Errorf("draft sheet %+v, style %+v", e.studio.drafts[0].Sheet, th.Styles[0])
 		}
 		if res := toolResults(e.llm.requests()[1]); !strings.Contains(res[0], "could NOT be looked up") {
 			t.Errorf("result %q", res)
@@ -229,31 +397,31 @@ func TestWriteSong_inTheStyleOf(t *testing.T) {
 		}
 	})
 
-	t.Run("a saved sheet needs no look-up", func(t *testing.T) {
+	t.Run("a kept reference needs no look-up", func(t *testing.T) {
 		e := newFullEnv(t, script(
 			does(call(toolWriteSong, `{"idea":"Heimkommen","sheet":"mein sommerstil"}`)),
 			says("Ich habe den Song geschrieben."),
 		))
-		saved := e.savedSheet("Mein Sommerstil")
+		kept := e.keptSheet("Mein Sommerstil")
 		s := e.song()
 		e.say(s.ID, "Ein Lied übers Heimkommen in meinem Sommerstil")
 		th := e.answered(s.ID, store.ItemAssistant, 1)
 		if got, want := kinds(th), "user names lyrics style assistant"; got != want {
 			t.Fatalf("thread %q, want %q", got, want)
 		}
-		if len(e.search.asked()) != 0 || len(e.studio.sheets) != 0 {
-			t.Errorf("looked up although the sheet is saved: %q", e.search.asked())
+		if len(e.search.asked()) != 0 || len(e.studio.sheetRequests()) != 0 {
+			t.Errorf("looked up although the reference is kept: %q", e.search.asked())
 		}
-		if d := e.studio.drafts[0]; d.Sheet == nil || d.Sheet.ID != saved.ID {
+		if d := e.studio.drafts[0]; d.Sheet == nil || d.Sheet.ID != kept.ID {
 			t.Errorf("draft request sheet %+v", d.Sheet)
 		}
-		if th.Styles[0].SheetID != saved.ID {
+		if th.Styles[0].SheetID != kept.ID {
 			t.Errorf("style %+v", th.Styles[0])
 		}
-		// The saved sheets are named to the model, so it can pass one without asking.
+		// The kept references are named to the model, so it can pass one without asking.
 		first := e.llm.requests()[0]
-		if msg := first.Messages[len(first.Messages)-1].Text; !strings.Contains(msg, `Saved style sheets: "Mein Sommerstil"`) {
-			t.Errorf("the model is not shown the saved sheets:\n%s", msg)
+		if msg := first.Messages[len(first.Messages)-1].Text; !strings.Contains(msg, `Style sheets kept from other songs: "Mein Sommerstil"`) {
+			t.Errorf("the model is not shown the kept references:\n%s", msg)
 		}
 	})
 
@@ -274,16 +442,13 @@ func TestWriteSong_inTheStyleOf(t *testing.T) {
 	})
 }
 
-// savedSheet is a sheet looked up for another song and kept.
-func (e *env) savedSheet(name string) store.Sheet {
+// keptSheet is a reference looked up for another song.
+func (e *env) keptSheet(name string) store.Sheet {
 	e.t.Helper()
-	ctx := e.t.Context()
 	other := e.song()
-	sh, err := e.st.AddSheet(ctx, store.Sheet{SongID: other.ID, Name: name, Summary: "Klingt nach Sommer.", Traits: "Sunny surf pop, jangly guitar"})
+	sh, err := e.st.AddSheet(e.t.Context(), store.Sheet{SongID: other.ID, Kind: store.SheetGenre, Name: name, Summary: "Sounds like summer.",
+		Traits: "Sunny surf pop, jangly guitar", Known: true})
 	if err != nil {
-		e.t.Fatal(err)
-	}
-	if err := e.st.SaveSheet(ctx, sh.ID, true); err != nil {
 		e.t.Fatal(err)
 	}
 	return sh
@@ -293,17 +458,19 @@ func TestSheetResolution(t *testing.T) {
 	e := newFullEnv(t, lazy(
 		fixed(does(call(toolLookUpStyle, `{"query":"Sommer in Chur"}`))),
 		fixed(does(
-			call(toolChangeStyle, `{"instruction":"a","sheet":"MEIN SOMMERSTIL"}`), // a saved one, whatever the case
+			call(toolChangeStyle, `{"instruction":"a","sheet":"MEIN SOMMERSTIL"}`), // a kept one, whatever the case
 			call(toolChangeStyle, `{"instruction":"b","sheet":"sommer in chur"}`),  // the thread's, by its name
-			call(toolChangeStyle, `{"instruction":"c","sheet":" Winterstil "}`),    // a saved one, by its whole name
+			call(toolChangeStyle, `{"instruction":"c","sheet":" Winterstil "}`),    // a kept one, by its whole name
 			call(toolChangeStyle, `{"instruction":"d","sheet":"Dudelsack"}`),
-			call(toolChangeStyle, `{"instruction":"e"}`),
+			call(toolChangeStyle, `{"instruction":"e","sheet":"Chur Blues"}`),
+			call(toolChangeStyle, `{"instruction":"f"}`),
 		)),
 		fixed(says("Gemacht.")),
 	))
-	summer, winter := e.savedSheet("Mein Sommerstil"), e.savedSheet("Winterstil")
-	unsaved := e.song()
-	if _, err := e.st.AddSheet(t.Context(), store.Sheet{SongID: unsaved.ID, Name: "Dudelsack-Folk", Summary: "x", Traits: "y"}); err != nil {
+	summer, winter := e.keptSheet("Mein Sommerstil"), e.keptSheet("Winterstil")
+	e.keptSheet("Dudelsack-Folk")
+	// A song's words alone are nothing to write a sound from.
+	if _, err := e.st.AddSheet(t.Context(), store.Sheet{Kind: store.SheetSong, Name: "Chur Blues", Lyrics: "[Verse]\nla"}); err != nil {
 		t.Fatal(err)
 	}
 	s, _, _ := e.written()
@@ -333,15 +500,19 @@ func TestSheetResolution(t *testing.T) {
 		t.Errorf("sheets the styles name %q, want %q", stored, want)
 	}
 	res := toolResults(e.llm.requests()[2])
-	if len(res) != 6 {
+	if len(res) != 7 {
 		t.Fatalf("results %q", res)
 	}
-	// Another song's sheet that nobody saved is none of this song's; the refusal names what there is.
+	// Only the whole name finds a reference; the refusal names what there is, each once.
 	if r := res[4]; !strings.HasPrefix(r, `NOT DONE: there is no style sheet "Dudelsack"`) || !strings.Contains(r, `"Sommer in Chur" (sheet id `+here.ID+`)`) ||
-		!strings.Contains(r, `"Mein Sommerstil" (saved)`) || !strings.Contains(r, toolLookUpStyle) {
+		!strings.Contains(r, `"Mein Sommerstil" (kept)`) || strings.Contains(r, `"Sommer in Chur" (kept)`) || strings.Contains(r, "Chur Blues") ||
+		!strings.Contains(r, toolLookUpStyle) {
 		t.Errorf("refusal %q", r)
 	}
-	if strings.Contains(res[5], "style sheet") {
-		t.Errorf("a change without a sheet speaks of one: %q", res[5])
+	if r := res[5]; !strings.HasPrefix(r, `NOT DONE: there is no style sheet "Chur Blues"`) {
+		t.Errorf("a reference with words only was taken for a sound: %q", r)
+	}
+	if strings.Contains(res[6], "style sheet") {
+		t.Errorf("a change without a sheet speaks of one: %q", res[6])
 	}
 }

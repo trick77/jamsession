@@ -221,7 +221,7 @@ Foreign keys:
 
 Go types:
 
-- `store.Sheet` (internal/store): Sheet is a style sheet: how a named song, artist or genre sounds, looked up and written down. A saved sheet outlives the song it was looked up for.
+- `store.Sheet` (internal/store): Sheet is a reference: how a named song, artist or genre sounds, looked up once and written down, and for a song its words where they were looked up. It belongs to no song: every song finds it again by its Key.
 
 | Column | Type | Null | Default | PK |
 | --- | --- | --- | --- | --- |
@@ -233,6 +233,14 @@ Go types:
 | `sources` | TEXT | no | `'[]'` |  |
 | `saved` | INTEGER | no | `0` |  |
 | `created_at` | INTEGER | no |  |  |
+| `kind` | TEXT | no | `''` |  |
+| `key` | TEXT | no | `''` |  |
+| `aliases` | TEXT | no | `'[]'` |  |
+| `known` | INTEGER | no | `1` |  |
+| `lyrics` | TEXT | no | `''` |  |
+| `lyrics_language` | TEXT | no | `''` |  |
+| `lyrics_source` | TEXT | no | `''` |  |
+| `used_at` | INTEGER | no | `0` |  |
 
 Foreign keys:
 
@@ -240,11 +248,14 @@ Foreign keys:
 
 Indexes:
 
+- `sheets_key` (`key`)
 - `sheets_song` (`song_id`)
 
 Checks:
 
 - `CHECK (saved IN (0, 1))`
+- `CHECK (kind IN ('', 'artist', 'song', 'genre'))`
+- `CHECK (known IN (0, 1))`
 
 ## songs
 
@@ -494,6 +505,14 @@ erDiagram
         TEXT sources
         INTEGER saved
         INTEGER created_at
+        TEXT kind
+        TEXT key
+        TEXT aliases
+        INTEGER known
+        TEXT lyrics
+        TEXT lyrics_language
+        TEXT lyrics_source
+        INTEGER used_at
     }
     songs {
         TEXT id PK

@@ -5,34 +5,59 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"slices"
+	"strings"
+	"unicode"
 )
+
+// SheetKey is a name as two spellings of it compare equal: its words, lowercased, without punctuation.
+func SheetKey(name string) string {
+	return strings.Join(strings.FieldsFunc(strings.ToLower(name), func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	}), " ")
+}
 
 func scanSheet(rows *sql.Rows) (Sheet, error) {
 	var sh Sheet
-	var sources string
-	var created int64
-	if err := rows.Scan(&sh.ID, &sh.SongID, &sh.Name, &sh.Summary, &sh.Traits, &sources, &sh.Saved, &created); err != nil {
+	var sources, aliases string
+	var used, created int64
+	if err := rows.Scan(&sh.ID, &sh.SongID, &sh.Kind, &sh.Name, &sh.Key, &aliases, &sh.Summary, &sh.Traits, &sh.Known,
+		&sources, &sh.Lyrics, &sh.LyricsLanguage, &sh.LyricsSource, &sh.Saved, &sh.Songs, &used, &created); err != nil {
 		return Sheet{}, err
 	}
-	sh.CreatedAt = fromMillis(created)
+	sh.UsedAt, sh.CreatedAt = fromMillis(used), fromMillis(created)
 	if err := json.Unmarshal([]byte(sources), &sh.Sources); err != nil {
 		return Sheet{}, fmt.Errorf("sheet %s: sources: %w", sh.ID, err)
 	}
 	if sh.Sources == nil {
 		sh.Sources = []Source{}
 	}
+	if err := json.Unmarshal([]byte(aliases), &sh.Aliases); err != nil {
+		return Sheet{}, fmt.Errorf("sheet %s: aliases: %w", sh.ID, err)
+	}
 	return sh, nil
 }
 
-const sheetColumns = `sh.id, COALESCE(sh.song_id, ''), sh.name, sh.summary, sh.traits, sh.sources, sh.saved, sh.created_at`
+const sheetColumns = `sh.id, COALESCE(sh.song_id, ''), sh.kind, sh.name, sh.key, sh.aliases, sh.summary, sh.traits,
+	sh.known, sh.sources, sh.lyrics, sh.lyrics_language, sh.lyrics_source, sh.saved,
+	(SELECT COUNT(DISTINCT st.song_id) FROM styles st WHERE st.sheet_id = sh.id), sh.used_at, sh.created_at`
 
-// AddSheet stores a style sheet; ID and CreatedAt are set here. SongID "" is a sheet looked up for no song.
+// AddSheet stores a reference; ID, CreatedAt and UsedAt are set here, and Key from the name when it is empty.
+// SongID "" is one looked up for no song.
 func (s *Store) AddSheet(ctx context.Context, sh Sheet) (Sheet, error) {
 	sh.ID, sh.CreatedAt = newID(), s.stamp()
+	sh.UsedAt, sh.Songs = sh.CreatedAt, 0
+	if sh.Key == "" {
+		sh.Key = SheetKey(sh.Name)
+	}
 	if sh.Sources == nil {
 		sh.Sources = []Source{}
 	}
 	sources, err := json.Marshal(sh.Sources)
+	if err != nil {
+		return Sheet{}, err
+	}
+	aliases, err := json.Marshal(append([]string{}, sh.Aliases...))
 	if err != nil {
 		return Sheet{}, err
 	}
@@ -43,8 +68,12 @@ func (s *Store) AddSheet(ctx context.Context, sh Sheet) (Sheet, error) {
 			}
 		}
 		_, err := tx.ExecContext(ctx,
-			`INSERT INTO sheets (id, song_id, name, summary, traits, sources, saved, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-			sh.ID, nullable(sh.SongID), sh.Name, sh.Summary, sh.Traits, string(sources), sh.Saved, sh.CreatedAt.UnixMilli())
+			`INSERT INTO sheets (id, song_id, kind, name, key, aliases, summary, traits, known, sources, lyrics,
+			                     lyrics_language, lyrics_source, saved, used_at, created_at)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			sh.ID, nullable(sh.SongID), sh.Kind, sh.Name, sh.Key, string(aliases), sh.Summary, sh.Traits, sh.Known,
+			string(sources), sh.Lyrics, sh.LyricsLanguage, sh.LyricsSource, sh.Saved, sh.UsedAt.UnixMilli(),
+			sh.CreatedAt.UnixMilli())
 		return err
 	})
 	if err != nil {
@@ -53,12 +82,85 @@ func (s *Store) AddSheet(ctx context.Context, sh Sheet) (Sheet, error) {
 	return sh, nil
 }
 
-// Sheet is the style sheet of that id.
+// Sheet is the reference of that id.
 func (s *Store) Sheet(ctx context.Context, id string) (Sheet, error) {
 	return one(ctx, s.db, scanSheet, `SELECT `+sheetColumns+` FROM sheets sh WHERE sh.id = ?`, id)
 }
 
-// SaveSheet keeps a sheet beyond its song and offers it to every other (saved), or takes that back.
+// FindSheet is the reference a name leads to: by its key or one of its aliases. ok is false when there is none.
+// The one used last wins among several.
+func (s *Store) FindSheet(ctx context.Context, key string) (Sheet, bool, error) {
+	if key == "" {
+		return Sheet{}, false, nil
+	}
+	found, err := collect(ctx, s.db, scanSheet,
+		`SELECT `+sheetColumns+` FROM sheets sh
+		 WHERE sh.key = ? OR EXISTS (SELECT 1 FROM json_each(sh.aliases) a WHERE a.value = ?)
+		 ORDER BY sh.used_at DESC, sh.rowid DESC LIMIT 1`, key, key)
+	if err != nil || len(found) == 0 {
+		return Sheet{}, false, err
+	}
+	return found[0], true, nil
+}
+
+// AddSheetAlias lets another wording lead to the reference.
+func (s *Store) AddSheetAlias(ctx context.Context, id, key string) error {
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		sh, err := one(ctx, tx, scanSheet, `SELECT `+sheetColumns+` FROM sheets sh WHERE sh.id = ?`, id)
+		if err != nil {
+			return err
+		}
+		if key == "" || key == sh.Key || slices.Contains(sh.Aliases, key) {
+			return nil
+		}
+		aliases, err := json.Marshal(append(sh.Aliases, key))
+		if err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE sheets SET aliases = ? WHERE id = ?`, string(aliases), id)
+		return err
+	})
+}
+
+// UseSheet notes that a song used the reference now.
+func (s *Store) UseSheet(ctx context.Context, id string) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE sheets SET used_at = ? WHERE id = ?`, s.stamp().UnixMilli(), id)
+	if err != nil {
+		return err
+	}
+	return affected(res)
+}
+
+// RewriteSheet replaces what the reference says about the sound: kind, summary, traits, known and sources. Its
+// name, key and words stay.
+func (s *Store) RewriteSheet(ctx context.Context, sh Sheet) error {
+	if sh.Sources == nil {
+		sh.Sources = []Source{}
+	}
+	sources, err := json.Marshal(sh.Sources)
+	if err != nil {
+		return err
+	}
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE sheets SET kind = ?, summary = ?, traits = ?, known = ?, sources = ? WHERE id = ?`,
+		sh.Kind, sh.Summary, sh.Traits, sh.Known, string(sources), sh.ID)
+	if err != nil {
+		return err
+	}
+	return affected(res)
+}
+
+// SetSheetLyrics keeps the words of the song the reference is about, and the page they came from.
+func (s *Store) SetSheetLyrics(ctx context.Context, id, lyrics, language, source string) error {
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE sheets SET lyrics = ?, lyrics_language = ?, lyrics_source = ? WHERE id = ?`, lyrics, language, source, id)
+	if err != nil {
+		return err
+	}
+	return affected(res)
+}
+
+// SaveSheet pins a reference to the start page (saved), or takes that back.
 func (s *Store) SaveSheet(ctx context.Context, id string, saved bool) error {
 	res, err := s.db.ExecContext(ctx, `UPDATE sheets SET saved = ? WHERE id = ?`, saved, id)
 	if err != nil {
@@ -67,14 +169,36 @@ func (s *Store) SaveSheet(ctx context.Context, id string, saved bool) error {
 	return affected(res)
 }
 
-// SavedSheets lists the saved sheets, newest first.
-func (s *Store) SavedSheets(ctx context.Context) ([]Sheet, error) {
-	return collect(ctx, s.db, scanSheet,
-		`SELECT `+sheetColumns+` FROM sheets sh WHERE sh.saved = 1 ORDER BY sh.created_at DESC, sh.rowid DESC`)
+// DeleteSheet forgets a reference. Styles written from it stay and no longer name it; its cards leave the threads.
+func (s *Store) DeleteSheet(ctx context.Context, id string) error {
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `UPDATE styles SET sheet_id = '' WHERE sheet_id = ?`, id); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM items WHERE kind = ? AND ref = ?`, ItemSheet, id); err != nil {
+			return err
+		}
+		res, err := tx.ExecContext(ctx, `DELETE FROM sheets WHERE id = ?`, id)
+		if err != nil {
+			return err
+		}
+		return affected(res)
+	})
 }
 
-// threadSheets lists the sheets the song's sheet cards name, in thread order, each once. A card whose sheet is gone
-// (it was another song's, deleted with it) yields none.
+// Sheets lists every reference, the one used last first.
+func (s *Store) Sheets(ctx context.Context) ([]Sheet, error) {
+	return collect(ctx, s.db, scanSheet,
+		`SELECT `+sheetColumns+` FROM sheets sh ORDER BY sh.used_at DESC, sh.rowid DESC`)
+}
+
+// SavedSheets lists the pinned references, the one used last first.
+func (s *Store) SavedSheets(ctx context.Context) ([]Sheet, error) {
+	return collect(ctx, s.db, scanSheet,
+		`SELECT `+sheetColumns+` FROM sheets sh WHERE sh.saved = 1 ORDER BY sh.used_at DESC, sh.rowid DESC`)
+}
+
+// threadSheets lists the references the song's sheet cards name, in thread order, each once.
 func (s *Store) threadSheets(ctx context.Context, songID string) ([]Sheet, error) {
 	return collect(ctx, s.db, scanSheet,
 		`SELECT `+sheetColumns+` FROM sheets sh

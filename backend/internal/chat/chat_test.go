@@ -110,20 +110,33 @@ type fakeStudio struct {
 	coverErr error
 	doPanic  bool
 	draft    studio.Draft
+	// sheet, when set, changes the style sheet the fake would write: what it describes and how well it knows it.
+	sheet func(*studio.Sheet)
 }
 
 // theTraits is what the fake studio writes into every style sheet.
 const theTraits = "Slow folk rock, hushed male vocal, brushed drums, wide dry mix"
 
+// StyleSheet describes what was asked for under the name it was asked by, as something the model knows, and names
+// every page it was given as a source.
 func (f *fakeStudio) StyleSheet(_ context.Context, req studio.SheetRequest) (studio.Sheet, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.sheets = append(f.sheets, req)
-	sh := studio.Sheet{Name: req.Query, Summary: "Klingt ruhig und weit.", Traits: theTraits}
+	sh := studio.Sheet{Kind: store.SheetArtist, Name: req.Query, Known: true, Summary: "Calm and wide.", Traits: theTraits}
 	for _, r := range req.Results {
 		sh.Sources = append(sh.Sources, store.Source{Title: r.Title, URL: r.URL})
 	}
+	if f.sheet != nil {
+		f.sheet(&sh)
+	}
 	return sh, f.sheetErr
+}
+
+func (f *fakeStudio) sheetRequests() []studio.SheetRequest {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.sheets)
 }
 
 // CoverBrief answers a brief that names no base: saying which picture is changed is the caller's.
@@ -1559,7 +1572,7 @@ func TestStand(t *testing.T) {
 			t.Errorf("stand lacks %q:\n%s", want, got)
 		}
 	}
-	for _, not := range []string{"Artist's profile", "Style sheets", "Saved style sheets", "Newer cover"} {
+	for _, not := range []string{"Artist's profile", "Style sheets", "Style sheets kept", "Newer cover"} {
 		if strings.Contains(got, not) {
 			t.Errorf("stand says %q where there is none:\n%s", not, got)
 		}
@@ -1580,7 +1593,7 @@ func TestStand_coverSheetsAndArtist(t *testing.T) {
 	}
 	ar := around{
 		artist: store.Artist{Sound: "Rauer Gesang,\nviel Gitarre.", Look: strings.Repeat("blau ", 60), Proven: "Refrain mit Chor"},
-		saved:  []store.Sheet{{ID: "sh9", Name: "Mein Sommerstil", Traits: "must not be shown"}},
+		kept:   []store.Sheet{{ID: "sh9", Name: "Mein Sommerstil", Traits: "must not be shown"}},
 	}
 	got := stand(th, ar)
 	for _, want := range []string{
@@ -1590,7 +1603,7 @@ func TestStand_coverSheetsAndArtist(t *testing.T) {
 		`Cover that counts: Ein Bus im Regen.; it spells "Komm heim", which is not the title` + "\n",
 		"Newer cover: proposed, not taken over: Eine Haltestelle.\n",
 		`Style sheets looked up here: "Nachtzug nach Chur" (sheet id sh1)` + "\n",
-		`Saved style sheets: "Mein Sommerstil"` + "\n",
+		`Style sheets kept from other songs: "Mein Sommerstil"` + "\n",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("stand lacks %q:\n%s", want, got)

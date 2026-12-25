@@ -81,7 +81,11 @@ func (a *App) changeArtist(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) sheets(w http.ResponseWriter, r *http.Request) {
-	sheets, err := a.Store.SavedSheets(r.Context())
+	list := a.Store.Sheets
+	if r.URL.Query().Get("pinned") == "1" {
+		list = a.Store.SavedSheets
+	}
+	sheets, err := list(r.Context())
 	if err != nil {
 		httpx.ServerError(w, r, err, "could not read the sheets")
 		return
@@ -102,9 +106,48 @@ func (a *App) saveSheet(w http.ResponseWriter, r *http.Request) {
 		failed(w, r, err, "could not save the sheet")
 		return
 	}
-	// The sheet's card in the thread it was looked up for shows whether it is saved.
+	a.sheetChanged(sheet)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// sheetChanged tells the thread the reference was first looked up for, whose card shows it. Other threads that
+// show it read it again when they are opened.
+func (a *App) sheetChanged(sheet store.Sheet) {
 	if sheet.SongID != "" {
 		a.Events.Changed(sheet.SongID)
 	}
+}
+
+func (a *App) readUpSheet(w http.ResponseWriter, r *http.Request) {
+	if a.References == nil {
+		httpx.WriteError(w, http.StatusConflict, api.ErrNoSearch.Error())
+		return
+	}
+	sheet, err := a.References.ReadUp(r.Context(), r.PathValue("id"))
+	switch {
+	case errors.Is(err, api.ErrNoSearch):
+		httpx.WriteError(w, http.StatusConflict, err.Error())
+		return
+	case errors.Is(err, api.ErrNothingFound):
+		httpx.WriteError(w, http.StatusUnprocessableEntity, err.Error())
+		return
+	case err != nil:
+		failed(w, r, err, "could not read the reference up")
+		return
+	}
+	a.sheetChanged(sheet)
+	httpx.WriteJSON(w, http.StatusOK, sheet)
+}
+
+func (a *App) deleteSheet(w http.ResponseWriter, r *http.Request) {
+	sheet, err := a.Store.Sheet(r.Context(), r.PathValue("id"))
+	if err == nil {
+		err = a.Store.DeleteSheet(r.Context(), sheet.ID)
+	}
+	if err != nil {
+		failed(w, r, err, "could not delete the reference")
+		return
+	}
+	a.sheetChanged(sheet)
 	w.WriteHeader(http.StatusNoContent)
 }

@@ -134,21 +134,46 @@ type Source struct {
 	URL   string `json:"url"`
 }
 
-// Sheet is a style sheet: how a named song, artist or genre sounds, looked up and written down. A saved sheet
-// outlives the song it was looked up for.
+// Sheet kinds: what a reference is.
+const (
+	SheetArtist = "artist"
+	SheetSong   = "song"
+	SheetGenre  = "genre"
+)
+
+// Sheet is a reference: how a named song, artist or genre sounds, looked up once and written down, and for a song
+// its words where they were looked up. It belongs to no song: every song finds it again by its Key.
 //
 // Table: sheets
 type Sheet struct {
-	ID     string `json:"id"`
+	ID string `json:"id"`
+	// SongID is the song it was first looked up for; empty for none, or once that song is gone.
 	SongID string `json:"songId"`
-	// Name is what was looked up, as the reader would say it ("Nachtzug nach Chur von den Gleisarbeitern").
+	// Kind is SheetArtist, SheetSong or SheetGenre; empty for a sheet from before kinds were kept.
+	Kind string `json:"kind"`
+	// Name is what was looked up, as the reader would say it ("Autobahn by Kraftwerk").
 	Name string `json:"name"`
-	// Summary is the sound in the reader's language, without studio words.
+	// Key is the name as two spellings of it compare equal (SheetKey). Aliases are the keys of other wordings that
+	// were asked for and led here.
+	Key     string   `json:"-"`
+	Aliases []string `json:"-"`
+	// Summary is the sound for the reader, without studio words; empty while only the words were looked up.
 	Summary string `json:"summary"`
 	// Traits is the same for the writing model: English, concrete, and without any artist or song name.
-	Traits    string    `json:"traits"`
-	Sources   []Source  `json:"sources"`
-	Saved     bool      `json:"saved"`
+	Traits string `json:"traits"`
+	// Known says the writing model knew the thing well enough to describe it. Sources are the pages it was read up
+	// on instead; none for a sheet written from what the model knows.
+	Known   bool     `json:"known"`
+	Sources []Source `json:"sources"`
+	// Lyrics are the words of a song that exists, LyricsSource the page they came from; empty while not looked up.
+	Lyrics         string `json:"lyrics"`
+	LyricsLanguage string `json:"lyricsLanguage"`
+	LyricsSource   string `json:"lyricsSource"`
+	// Saved pins the reference to the start page.
+	Saved bool `json:"saved"`
+	// Songs is how many songs have a style written from it. Read only.
+	Songs     int       `json:"songs"`
+	UsedAt    time.Time `json:"usedAt"`
 	CreatedAt time.Time `json:"createdAt"`
 }
 
