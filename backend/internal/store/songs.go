@@ -7,16 +7,22 @@ import (
 	"strings"
 )
 
-const songColumns = `s.id, COALESCE(s.artist_id, ''), COALESCE(a.name, ''), s.title, s.lyrics_id, s.style_id, s.take_id,
-	s.created_at, s.updated_at`
+const songColumns = `s.id, COALESCE(s.artist_id, ''), COALESCE(a.name, ''), COALESCE(s.album_id, ''),
+	COALESCE(al.title, ''), s.track, s.title, s.lyrics_id, s.style_id, s.take_id, s.cover_id,
+	COALESCE(c.hue, a.hue, -1), s.created_at, s.updated_at`
 
-const songFrom = ` FROM songs s LEFT JOIN artists a ON a.id = s.artist_id`
+// The cover is joined only when it can give the page its colour: finished and looked at. Any other leaves the
+// colour to the artist.
+const songFrom = ` FROM songs s
+	LEFT JOIN artists a ON a.id = s.artist_id
+	LEFT JOIN albums al ON al.id = s.album_id
+	LEFT JOIN covers c ON c.id = s.cover_id AND c.status = 'done' AND c.hue >= 0`
 
 func scanSong(rows *sql.Rows) (Song, error) {
 	var song Song
 	var created, updated int64
-	err := rows.Scan(&song.ID, &song.ArtistID, &song.Artist, &song.Title, &song.LyricsID, &song.StyleID, &song.TakeID,
-		&created, &updated)
+	err := rows.Scan(&song.ID, &song.ArtistID, &song.Artist, &song.AlbumID, &song.Album, &song.Track, &song.Title,
+		&song.LyricsID, &song.StyleID, &song.TakeID, &song.CoverID, &song.Hue, &created, &updated)
 	song.CreatedAt, song.UpdatedAt = fromMillis(created), fromMillis(updated)
 	return song, err
 }
@@ -77,13 +83,21 @@ func (s *Store) Songs(ctx context.Context) ([]Song, error) {
 	return collect(ctx, s.db, scanSong, `SELECT `+songColumns+songFrom+` ORDER BY s.updated_at DESC, s.id`)
 }
 
-// DeleteSong removes a song with its thread, versions and takes. The caller removes the audio files.
+// DeleteSong removes a song with its thread, versions, takes, covers and the style sheets nobody saved. The caller
+// removes the audio and cover files.
 func (s *Store) DeleteSong(ctx context.Context, id string) error {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM songs WHERE id = ?`, id)
-	if err != nil {
-		return err
-	}
-	return affected(res)
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		// The foreign key only lets go of sheets (a saved one outlives its song), so those not saved go here, before
+		// the song's id is gone from them.
+		if _, err := tx.ExecContext(ctx, `DELETE FROM sheets WHERE song_id = ? AND saved = 0`, id); err != nil {
+			return err
+		}
+		res, err := tx.ExecContext(ctx, `DELETE FROM songs WHERE id = ?`, id)
+		if err != nil {
+			return err
+		}
+		return affected(res)
+	})
 }
 
 // SetTitle names the song.
@@ -96,31 +110,26 @@ func (s *Store) SetTitle(ctx context.Context, songID, title string) error {
 	return affected(res)
 }
 
-// SetArtist puts the song under the named artist, creating it; "" takes the artist away.
+// SetArtist puts the song under the named artist, creating it; "" takes the artist away. A song that changes
+// artist leaves its album, which stays with the artist it was made under.
 func (s *Store) SetArtist(ctx context.Context, songID, artist string) error {
 	return s.tx(ctx, func(tx *sql.Tx) error {
 		artistID, err := s.artistID(ctx, tx, artist)
 		if err != nil {
 			return err
 		}
-		res, err := tx.ExecContext(ctx, `UPDATE songs SET artist_id = ?, updated_at = ? WHERE id = ?`,
+		// Every right-hand side reads the row as it was, so the two CASEs compare against the artist before the move.
+		res, err := tx.ExecContext(ctx,
+			`UPDATE songs SET artist_id = ?1,
+			 album_id = CASE WHEN artist_id IS ?1 THEN album_id END,
+			 track = CASE WHEN artist_id IS ?1 THEN track ELSE 0 END,
+			 updated_at = ?2 WHERE id = ?3`,
 			nullable(artistID), s.stamp().UnixMilli(), songID)
 		if err != nil {
 			return err
 		}
 		return affected(res)
 	})
-}
-
-// Artists lists every artist by name.
-func (s *Store) Artists(ctx context.Context) ([]Artist, error) {
-	return collect(ctx, s.db, func(rows *sql.Rows) (Artist, error) {
-		var a Artist
-		var created int64
-		err := rows.Scan(&a.ID, &a.Name, &created)
-		a.CreatedAt = fromMillis(created)
-		return a, err
-	}, `SELECT id, name, created_at FROM artists ORDER BY name COLLATE NOCASE, id`)
 }
 
 func scanLyrics(rows *sql.Rows) (Lyrics, error) {
@@ -164,12 +173,13 @@ func (s *Store) Lyrics(ctx context.Context, id string) (Lyrics, error) {
 func scanStyle(rows *sql.Rows) (Style, error) {
 	var st Style
 	var created int64
-	err := rows.Scan(&st.ID, &st.SongID, &st.Summary, &st.Caption, &st.BPM, &st.Keyscale, &st.Beats, &st.Seconds, &created)
+	err := rows.Scan(&st.ID, &st.SongID, &st.Summary, &st.Caption, &st.BPM, &st.Keyscale, &st.Beats, &st.Seconds,
+		&st.SheetID, &created)
 	st.CreatedAt = fromMillis(created)
 	return st, err
 }
 
-const styleColumns = `id, song_id, summary, caption, bpm, keyscale, beats, seconds, created_at`
+const styleColumns = `id, song_id, summary, caption, bpm, keyscale, beats, seconds, sheet_id, created_at`
 
 // AddStyle stores a new version of how the song sounds; ID and CreatedAt are set here. It does not become the
 // current one: UseStyle does that.
@@ -179,8 +189,9 @@ func (s *Store) AddStyle(ctx context.Context, st Style) (Style, error) {
 		if err := s.touch(ctx, tx, st.SongID); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, `INSERT INTO styles (`+styleColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			st.ID, st.SongID, st.Summary, st.Caption, st.BPM, st.Keyscale, st.Beats, st.Seconds, st.CreatedAt.UnixMilli())
+		_, err := tx.ExecContext(ctx, `INSERT INTO styles (`+styleColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			st.ID, st.SongID, st.Summary, st.Caption, st.BPM, st.Keyscale, st.Beats, st.Seconds, st.SheetID,
+			st.CreatedAt.UnixMilli())
 		return err
 	})
 	if err != nil {
@@ -199,6 +210,7 @@ const (
 	useLyrics = `UPDATE songs SET lyrics_id = ?, updated_at = ? WHERE id = ? AND EXISTS (SELECT 1 FROM lyrics WHERE id = ? AND song_id = ?)`
 	useStyle  = `UPDATE songs SET style_id = ?, updated_at = ? WHERE id = ? AND EXISTS (SELECT 1 FROM styles WHERE id = ? AND song_id = ?)`
 	useTake   = `UPDATE songs SET take_id = ?, updated_at = ? WHERE id = ? AND EXISTS (SELECT 1 FROM takes WHERE id = ? AND song_id = ?)`
+	useCover  = `UPDATE songs SET cover_id = ?, updated_at = ? WHERE id = ? AND EXISTS (SELECT 1 FROM covers WHERE id = ? AND song_id = ?)`
 )
 
 // use runs one of the statements above; ErrNotFound when the row is not the song's.
@@ -223,6 +235,11 @@ func (s *Store) UseStyle(ctx context.Context, songID, styleID string) error {
 // UseTake makes a take the song's current one.
 func (s *Store) UseTake(ctx context.Context, songID, takeID string) error {
 	return s.use(ctx, useTake, songID, takeID)
+}
+
+// UseCover makes a cover the song's current one.
+func (s *Store) UseCover(ctx context.Context, songID, coverID string) error {
+	return s.use(ctx, useCover, songID, coverID)
 }
 
 func scanExclusion(rows *sql.Rows) (Exclusion, error) {
