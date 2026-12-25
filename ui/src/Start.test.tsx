@@ -213,6 +213,33 @@ test("the ideas of last time stay until the new ones are written", async () => {
   expect(callsTo(calls, "GET", "/api/ideas?after=3")).toHaveLength(1);
 });
 
+test("ideas missed while the page was away are read when it is back", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const routes: Routes = {
+    ...EXTRAS,
+    "GET /api/songs": () => [],
+    "GET /api/ideas": () => ({ seq: 0, ideas: [], refreshing: true }),
+    // The wait is dropped, as on a phone that went to sleep.
+    "GET /api/ideas?after=0": () => failure(502),
+  };
+  const calls = serve(routes);
+  render(<App />);
+  await waitFor(() =>
+    expect(callsTo(calls, "GET", "/api/ideas?after=0")).toHaveLength(1),
+  );
+  await waitFor(() => expect(console.error).toHaveBeenCalled());
+  routes["GET /api/ideas"] = () => ({
+    seq: 1,
+    ideas: ["neu"],
+    refreshing: false,
+  });
+  document.dispatchEvent(new Event("visibilitychange"));
+  await screen.findByRole("button", { name: "neu" });
+  // Read once: coming back again with nothing missed asks for nothing.
+  document.dispatchEvent(new Event("visibilitychange"));
+  expect(callsTo(calls, "GET", "/api/ideas")).toHaveLength(2);
+});
+
 test("without ideas there is no empty row, and fresh ones are not waited for", async () => {
   const calls = start({ "GET /api/songs": () => [] });
   render(<App />);

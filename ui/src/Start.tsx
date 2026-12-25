@@ -83,19 +83,41 @@ export function Start(props: { artist?: string }) {
     };
     listArtists(abort.signal).then((rows) => setKnown(rows ?? []), quiet);
     savedSheets(abort.signal).then((rows) => setSheets(rows ?? []), quiet);
-    // The ideas of last time at once; where newer ones are being written, those take their place when they are
-    // there.
+    return () => abort.abort();
+  }, []);
+
+  // The ideas of last time at once; where newer ones are being written, those take their place when they are
+  // there. That wait is long and a phone that sleeps drops it: what was missed is read when the page is back.
+  useEffect(() => {
+    const abort = new AbortController();
+    let missed = false;
     const show = (set: IdeaSet) => {
       setExamples(set.ideas ?? []);
       return set;
     };
-    listIdeas(abort.signal)
-      .then(show)
-      .then((set) =>
-        set.refreshing ? listIdeas(abort.signal, set.seq).then(show) : set,
-      )
-      .catch(quiet);
-    return () => abort.abort();
+    const load = () => {
+      listIdeas(abort.signal)
+        .then(show)
+        .then((set) =>
+          set.refreshing ? listIdeas(abort.signal, set.seq).then(show) : set,
+        )
+        .catch((err: unknown) => {
+          if (abort.signal.aborted) return;
+          console.error(err);
+          missed = true;
+        });
+    };
+    const back = () => {
+      if (document.visibilityState !== "visible" || !missed) return;
+      missed = false;
+      load();
+    };
+    load();
+    document.addEventListener("visibilitychange", back);
+    return () => {
+      document.removeEventListener("visibilitychange", back);
+      abort.abort();
+    };
   }, []);
 
   const artists = whoList(state.kind === "ready" ? state.songs : [], known);
