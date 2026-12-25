@@ -249,7 +249,7 @@ func (s *Store) RemoveExclusion(ctx context.Context, id string) error {
 func (s *Store) Exclusions(ctx context.Context, songID string) ([]Exclusion, error) {
 	return collect(ctx, s.db, scanExclusion,
 		`SELECT id, COALESCE(song_id, ''), text, created_at FROM exclusions WHERE song_id IS NULL OR song_id = ?
-		 ORDER BY created_at, id`, songID)
+		 ORDER BY created_at, rowid`, songID)
 }
 
 // AddRun records a language-model call; ID and CreatedAt are set here.
