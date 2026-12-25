@@ -577,6 +577,31 @@ func TestFirstTurn(t *testing.T) {
 	}
 }
 
+// "Only text and style for now": the first draft starts nothing by itself when the person said so.
+func TestFirstTurn_nothingStartedWhenAskedNotTo(t *testing.T) {
+	e := newFullEnv(t, script(
+		does(call(toolWriteSong, `{"idea":"ein Lied übers Heimkommen","no_recording":true,"no_cover":true}`)),
+		says("Text und Stil sind da."),
+	))
+	s := e.song()
+	e.say(s.ID, "Ein Lied übers Heimkommen, aber noch nicht aufnehmen und kein Cover")
+
+	th := e.answered(s.ID, store.ItemAssistant, 1)
+	if th.Song.LyricsID == "" || th.Song.StyleID == "" {
+		t.Errorf("the first versions do not count: %+v", th.Song)
+	}
+	if got := e.rec.recordings(); len(got) != 0 {
+		t.Errorf("recordings %+v, want none", got)
+	}
+	if got := e.paint.paintings(); len(got) != 0 {
+		t.Errorf("covers %+v, want none", got)
+	}
+	res := toolResults(e.llm.requests()[1])
+	if len(res) != 1 || !strings.Contains(res[0], "No recording was started") || !strings.Contains(res[0], "No cover was started") {
+		t.Errorf("function result %q", res)
+	}
+}
+
 func TestFirstTurn_modelDoesNotAct(t *testing.T) {
 	e := newEnv(t, script(says("Worum soll es denn gehen?")))
 	s := e.song()

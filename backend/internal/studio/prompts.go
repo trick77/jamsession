@@ -629,7 +629,11 @@ CHANGING A COVER. When the cover as it is now is given, the image model gets tha
 picture together with your prompt, so the prompt states ONLY THE CHANGE, as one or
 two plain instructions, and ends with what stays: make the sky a heavy storm grey,
 keep everything else unchanged. Never describe the whole picture again; the craft
-rules for a new picture do not apply. New lettering is given in double quotes,
+rules for a new picture do not apply. Something added to a picture with writing
+goes beside the writing, never over it: say where, and that the writing stays (a
+full moon in the upper right corner, beside the lettering, which stays exactly as
+it is). Never write "clear of the lettering": the image model then clears the
+lettering away. New lettering is given in double quotes,
 letter for letter: replace the lettering with "Neuer Titel", same place and
 letterform. The writing stays as it is unless the wish is about it; "text" then
 says what the picture spells after the change.
