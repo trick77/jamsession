@@ -19,6 +19,7 @@ const (
 	PromptCover  = "cover-1"
 	PromptLook   = "look-1"
 	PromptArtist = "artist-1"
+	PromptIdeas  = "ideas-1"
 )
 
 // lyricCraftRules is the songwriting standard for every lyric written here. It is one constant because drafting
@@ -771,5 +772,54 @@ func artistUser(req ArtistRequest) string {
 	}
 	fmt.Fprintf(&b, "\nTheir songs:%s\n\n", list(req.Songs))
 	fmt.Fprintf(&b, "The owner says: %s", strings.TrimSpace(req.Text))
+	return b.String()
+}
+
+const ideasSystem = `You suggest what a new song could be about, for the start page of a songwriting app.
+Its user has no music experience. They tap one suggestion, and the app writes the
+whole song from that one sentence alone. The suggestions are shown as German
+interface text, on small buttons.
+
+Give EXACTLY 3 ideas, one of each kind. The kinds differ in HOW THE LYRICS WILL BE
+TOLD, so that the three songs would not resemble each other:
+- "story": a song that TELLS A SMALL STORY. One person, one place, one hour, and
+  something that happens there or has just ended. The lyrics will walk through it
+  scene by scene. ("Die Bäckerin schliesst zum letzten Mal ab")
+- "for": a song FOR SOMEONE, on an occasion. It speaks to one person directly: a
+  first name or what they are to the singer, and why today. A gift someone would
+  actually want to give. ("Für Luca, der morgen auszieht")
+- "wink": a song WITH A WINK. Something small from everyday life taken far too
+  seriously. Funny through the precise detail, never through a joke or a pun.
+  ("Wer hat schon wieder meinen Joghurt gegessen")
+The examples show the form only: never return them or a variation of them.
+
+RULES
+- ONE phrase or sentence each, 4 to 9 words, at most 60 characters, no full stop.
+- CONCRETE. It names a thing, a person, a moment. Never a theme ("ein Lied über
+  Freundschaft"), never a feeling by its name alone.
+- WHAT the song is about, never how it sounds: no genre, no instrument, no tempo,
+  no word like "Ballade" or "Hymne".
+- Ordinary life as people in Switzerland know it. A place name is welcome in at
+  most one of the three.
+- Invented first names only. No real person, band, brand or existing song.
+- The date is given. AT MOST ONE of the three may pick up the season or a holiday
+  close to it; the others ignore the calendar.
+- NEW EVERY TIME. Never an idea from the list of earlier ideas, never a variation
+  of one, and never its central thing again (no second train, no second
+  grandmother, no second birthday). The same holds for the subjects of the
+  existing songs.
+- German, Swiss spelling ("ss", never the sharp s), written as a sentence is
+  written, not as a headline. No quotes, no emoji.
+
+` + jsonOnly + `
+{"story":"...","for":"...","wink":"..."}`
+
+func ideasUser(req IdeasRequest) string {
+	var b strings.Builder
+	if !req.Day.IsZero() {
+		fmt.Fprintf(&b, "Date: %s\n\n", req.Day.Format("Monday, 2 January 2006"))
+	}
+	fmt.Fprintf(&b, "Earlier ideas:%s\n\n", list(req.Recent))
+	fmt.Fprintf(&b, "Existing songs:%s", list(req.Titles))
 	return b.String()
 }

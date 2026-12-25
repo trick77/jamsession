@@ -25,6 +25,7 @@ import (
 	"github.com/trick77/jamsession/backend/internal/chat"
 	"github.com/trick77/jamsession/backend/internal/cover"
 	"github.com/trick77/jamsession/backend/internal/events"
+	"github.com/trick77/jamsession/backend/internal/ideas"
 	"github.com/trick77/jamsession/backend/internal/render"
 	"github.com/trick77/jamsession/backend/internal/store"
 	"github.com/trick77/jamsession/backend/internal/studio"
@@ -128,6 +129,7 @@ func serve() error {
 		log.Warn("no BACKEND_TAVILY_API_KEY: styles are written without a web look-up")
 	}
 	talker := chat.New(conf)
+	suggest := ideas.New(ctx, st, writer, log)
 	// The queue and the answers being written outlive the HTTP server by a moment and must be over before the
 	// store closes (the deferred Close above runs last).
 	var bg sync.WaitGroup
@@ -143,11 +145,12 @@ func serve() error {
 		}
 		stop() // the queue ends with ctx; after a failed start nothing else has ended it
 		bg.Wait()
+		suggest.Wait()
 	}()
 
 	a := &app.App{
 		Store: st, Talker: talker, Recorder: queue, Events: hub, DataDir: dataDir, Tag: tags.Write, Log: log,
-		Artists: chat.NewArtists(st, writer, hub),
+		Artists: chat.NewArtists(st, writer, hub), Ideas: suggest,
 	}
 	// Set only when there is one: a nil pointer in the interface would not be nil to the handlers.
 	if painter != nil {

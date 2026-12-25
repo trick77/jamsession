@@ -234,6 +234,27 @@ func CoverName(coverID, ext string) string { return "covers/" + coverID + "." + 
 // with the take; deleting a song removes it by this name even when the row never got it.
 func AudioName(takeID string) string { return "audio/" + takeID + ".mp3" }
 
+// IdeaSet is what the start page offers to tap: sentences a song can begin from.
+//
+//	GET /api/ideas              the newest set at once
+//	GET /api/ideas?after={seq}  the same once a set newer than seq is there, or the writing ended without one
+type IdeaSet struct {
+	// Seq counts the sets up; 0 while there is none yet.
+	Seq   int64    `json:"seq"`
+	Ideas []string `json:"ideas"`
+	// Refreshing says a newer set is being written: ask again with after=Seq and show these meanwhile.
+	Refreshing bool `json:"refreshing"`
+}
+
+// Ideas suggests what a new song could be about.
+type Ideas interface {
+	// Current is the newest set, at once. The call counts as the app being opened: where the newest set is old, or
+	// there is none, a new one starts being written.
+	Current(ctx context.Context) (IdeaSet, error)
+	// After is the newest set once it is newer than seq or nothing is being written any more. It starts no writing.
+	After(ctx context.Context, seq int64) (IdeaSet, error)
+}
+
 // Notifier tells whoever watches a song that its thread changed and should be read again. Every part that writes
 // to a thread calls it after the write. It never blocks.
 type Notifier interface {
