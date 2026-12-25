@@ -31,8 +31,14 @@ const (
 	baseLatest      = "latest"
 )
 
+// object is the schema of a function's arguments. "required" is left out when nothing is: JSON Schema wants an
+// array there, a nil slice marshals as null, and endpoints that check the schema refuse the whole request for it.
 func object(required []string, props map[string]any) map[string]any {
-	return map[string]any{"type": "object", "properties": props, "required": required, "additionalProperties": false}
+	schema := map[string]any{"type": "object", "properties": props, "additionalProperties": false}
+	if len(required) > 0 {
+		schema["required"] = required
+	}
+	return schema
 }
 
 func str(desc string) map[string]any { return map[string]any{"type": "string", "description": desc} }
@@ -382,7 +388,8 @@ func (t *turn) changeLyrics(a changeArgs) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	lyrics, err := t.c.store.AddLyrics(t.ctx, t.songID, out.Body, out.Language)
+	// The version names the one it was rewritten from: that need not be the one made just before it.
+	lyrics, err := t.c.store.AddLyricsFrom(t.ctx, t.songID, base.ID, out.Body, out.Language)
 	if err != nil {
 		return "", err
 	}

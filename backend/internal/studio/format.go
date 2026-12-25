@@ -177,9 +177,17 @@ func SungLines(lyrics string) []string {
 	return out
 }
 
+// The markers a model may put before every line when it writes lyrics as a list. A sung line can begin the same
+// way ("24. Dezember", "– Wer bist du?"), so a marker goes only where listMarker finds a list.
 var (
-	numbering   = regexp.MustCompile(`^(\d{1,3}[.)]|[-•–])\s+`)
-	leadingTag  = regexp.MustCompile(`^(\[[^\[\]]+\])\s*(.+)$`)
+	numberMarker  = regexp.MustCompile(`^(\d{1,3})[.)]\s+`)
+	bulletMarkers = []*regexp.Regexp{
+		regexp.MustCompile(`^-\s+`), regexp.MustCompile(`^•\s+`), regexp.MustCompile(`^–\s+`),
+	}
+)
+
+var (
+	leadingTag = regexp.MustCompile(`^(\[[^\[\]]+\])\s*(.+)$`)
 	sectionName = regexp.MustCompile(`(?i)^(intro|verse|pre-?chorus|chorus|post-?chorus|bridge|breakdown|interlude|hook|refrain|outro|final chorus|instrumental break|instrumental|guitar solo|solo)( \d+)?$`)
 	tagDash     = regexp.MustCompile(`\s*(?:[–—:]|\s-\s?|\s?-\s)\s*`)
 )
@@ -189,9 +197,11 @@ var (
 // names things that must not be mentioned in a tag's arrangement note.
 func formatLyrics(s string, avoid []string) string {
 	s = swiss(stripPictographs(strings.ReplaceAll(s, "\r\n", "\n")))
+	raws := strings.Split(s, "\n")
+	marker := listMarker(raws)
 	var lines []string
-	for raw := range strings.SplitSeq(s, "\n") {
-		lines = append(lines, lyricLines(raw, avoid)...)
+	for _, raw := range raws {
+		lines = append(lines, lyricLines(raw, marker, avoid)...)
 	}
 	out := make([]string, 0, len(lines)+8)
 	for _, line := range lines {
@@ -215,14 +225,13 @@ func formatLyrics(s string, avoid []string) string {
 	return strings.TrimSpace(strings.Join(out, "\n"))
 }
 
-// lyricLines cleans one line as the model wrote it; it yields no line for a code fence or a stage direction, and
-// two for a tag with words behind it.
-func lyricLines(raw string, avoid []string) []string {
-	line := oneLine(raw)
+// unmark takes the markdown off one line as the model wrote it. marked says it was set off as a heading; ok is
+// false for what is no line at all: a code fence or a stage direction.
+func unmark(raw string) (line string, marked, ok bool) {
+	line = oneLine(raw)
 	if strings.HasPrefix(line, "```") {
-		return nil
+		return "", false, false
 	}
-	marked := false
 	if t := strings.TrimLeft(line, "#"); t != line {
 		line, marked = strings.TrimSpace(t), true
 	}
@@ -232,14 +241,81 @@ func lyricLines(raw string, avoid []string) []string {
 		}
 	}
 	if len(line) > 2 && line[0] == '*' && line[len(line)-1] == '*' {
-		return nil // *guitar solo*: a direction, not a lyric
+		return "", false, false // *guitar solo*: a direction, not a lyric
 	}
-	line = strings.TrimSpace(numbering.ReplaceAllString(line, ""))
-	if name, isHeading := strings.CutSuffix(line, ":"); (isHeading || marked) && sectionName.MatchString(name) {
+	return line, marked, true
+}
+
+// isHeading reports whether a line names a section without being a tag: "Chorus:", or a marked "Verse 1".
+func isHeading(line string, marked bool) (string, bool) {
+	name, colon := strings.CutSuffix(line, ":")
+	return name, (colon || marked) && sectionName.MatchString(name)
+}
+
+// listMarker finds the marker the answer's lines carry as a list, or nil. A marker counts as list numbering only
+// when more than half of the sung lines, and at least two, begin with the same kind of it; numbers must also count
+// up from 1, starting over at most. Anything less is taken as written: a line or two that begin with a date or a
+// dash of speech are sung that way.
+func listMarker(raws []string) *regexp.Regexp {
+	var sung []string
+	for _, raw := range raws {
+		line, marked, ok := unmark(raw)
+		if m := leadingTag.FindStringSubmatch(line); m != nil {
+			line = m[2] // words behind a tag are a line of their own
+		}
+		if _, heading := isHeading(line, marked); !ok || line == "" || heading || IsTag(line) {
+			continue
+		}
+		sung = append(sung, line)
+	}
+	enough := func(n int) bool { return n >= 2 && 2*n > len(sung) }
+
+	numbered, next, counting := 0, 1, true
+	for _, line := range sung {
+		m := numberMarker.FindStringSubmatch(line)
+		if m == nil {
+			continue
+		}
+		numbered++
+		// A list counts 1, 2, 3 and may start over with each section.
+		if n, _ := strconv.Atoi(m[1]); n != next && n != 1 {
+			counting = false
+		} else {
+			next = n + 1
+		}
+	}
+	if counting && enough(numbered) {
+		return numberMarker
+	}
+	for _, bullet := range bulletMarkers {
+		n := 0
+		for _, line := range sung {
+			if bullet.MatchString(line) {
+				n++
+			}
+		}
+		if enough(n) {
+			return bullet
+		}
+	}
+	return nil
+}
+
+// lyricLines cleans one line as the model wrote it; it yields no line for a code fence or a stage direction, and
+// two for a tag with words behind it. marker is the list marker to take off, nil for none.
+func lyricLines(raw string, marker *regexp.Regexp, avoid []string) []string {
+	line, marked, ok := unmark(raw)
+	if !ok {
+		return nil
+	}
+	if marker != nil {
+		line = strings.TrimSpace(marker.ReplaceAllString(line, ""))
+	}
+	if name, heading := isHeading(line, marked); heading {
 		line = "[" + name + "]"
 	}
 	if m := leadingTag.FindStringSubmatch(line); m != nil {
-		return append([]string{cleanTag(m[1], avoid)}, lyricLines(m[2], avoid)...)
+		return append([]string{cleanTag(m[1], avoid)}, lyricLines(m[2], marker, avoid)...)
 	}
 	if IsTag(line) {
 		return []string{cleanTag(line, avoid)}
@@ -281,7 +357,8 @@ func hasSection(lyrics string) bool {
 // negation matches wording that names a thing in order to rule it out, in English and German.
 var negation = regexp.MustCompile(`(?i)(^|[^\p{L}])(no|not|without|never|free of|free from|avoid|avoids|avoiding|exclude|excludes|excluding|kein|keine|keinen|keiner|keinem|ohne|nicht|nie|niemals)([^\p{L}]|$)|n't([^\p{L}]|$)|\bnon-\w|-free([^\p{L}]|$)`)
 
-// squash reduces text to its letters and digits, lowercased, so that "Trap-Hi-Hats" and "trap hi hats" compare equal.
+// squash reduces text to its letters and digits, lowercased, so that "Trap-Hi-Hats" and "trap hi hats" compare
+// equal. Only for comparing whole names: a search inside squashed text finds words that are not there.
 func squash(s string) string {
 	return strings.Map(func(r rune) rune {
 		if unicode.IsLetter(r) || unicode.IsDigit(r) {
@@ -296,10 +373,50 @@ func unwanted(phrase string, avoid []string) bool {
 	if negation.MatchString(phrase) {
 		return true
 	}
-	sq := squash(phrase)
+	words := strings.FieldsFunc(strings.ToLower(phrase), func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	})
 	for _, a := range avoid {
-		if a = squash(a); len(a) >= 3 && strings.Contains(sq, a) {
+		if namesTerm(words, squash(a)) {
 			return true
+		}
+	}
+	return false
+}
+
+const (
+	// termMin is the least a term needs to count as a name at all.
+	termMin = 3
+	// stemMin is the least a term needs to also match as the beginning of a longer word.
+	stemMin = 4
+)
+
+// namesTerm reports whether a phrase's words name the squashed term. The term must begin where a word begins and
+// cover whole words from there, written together or apart ("Auto-Tune" is "autotune", "trap hi hats" is
+// "Trap-Hi-Hats"), give or take a plural ending. It never matches inside a word or across the end of one: "rap"
+// is not in "trap-style" and not in "extra punchy".
+//
+// A term of stemMin letters and more also matches as the beginning of its last word, which catches inflections
+// and compounds ("autotuned", "Saxofonsolo"). A shorter one does not: "rap" would take "rapid" and "raptor" with
+// it, so "rapped" is left to the model's own wording of the exclusion.
+func namesTerm(words []string, term string) bool {
+	n := utf8.RuneCountInString(term)
+	if n < termMin {
+		return false
+	}
+	for i := range words {
+		run := ""
+		for _, w := range words[i:] {
+			run += w
+			if run == term || run == term+"s" || run == term+"es" || run+"s" == term {
+				return true
+			}
+			if len(run) >= len(term) {
+				if n >= stemMin && strings.HasPrefix(run, term) {
+					return true
+				}
+				break
+			}
 		}
 	}
 	return false
