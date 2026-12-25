@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
+	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -36,6 +38,40 @@ var (
 	ErrNoStyle = errors.New("render: a recording needs a style")
 	// ErrCount is a number of takes outside 1 to MaxCount.
 	ErrCount = errors.New("render: between 1 and 8 takes")
+)
+
+// Errors of Retake.
+var (
+	// ErrNoTake is a take nothing can be recorded on from: not the song's, not finished, or without audio.
+	ErrNoTake = errors.New("render: no finished take of the song by that id")
+	// ErrOutside is a point to record on from that does not lie inside the take.
+	ErrOutside = errors.New("render: the point lies outside the take")
+	// ErrNoRetake is a retake asked of a music model that cannot record on from a point.
+	ErrNoRetake = errors.New("render: the music model that recorded this take cannot continue from a point")
+)
+
+// retakeModel is in the name of the only music model whose takes the service records on from, lower case.
+const retakeModel = "flash"
+
+// pauseFirst is in the music service's 400 for a retake asked while something else renders on the Mac.
+const pauseFirst = "Pause the running version first"
+
+// occupied reports whether err is the music service refusing a retake only because the Mac renders something
+// else: that passes, unlike its other refusals.
+func occupied(err error) bool {
+	var se *StatusError
+	return errors.As(err, &se) && se.Code == http.StatusBadRequest && strings.Contains(se.Message, pauseFirst)
+}
+
+// errNoSource is a recording "from here on" whose take is gone, or was never the worker's.
+var errNoSource = errors.New("the take to record on from is gone")
+
+// Why a take leads its recording, for the reader.
+const (
+	reasonWhole = "singt den ganzen Text"
+	reasonMost  = "singt am meisten vom Text"
+	// wholeFidelity is from where on a take counts as singing all of the text: the share is a rounded float.
+	wholeFidelity = 0.995
 )
 
 // errEmptyAudio is a finished take whose file came without a byte: nothing a retry would change.
@@ -70,6 +106,7 @@ type Store interface {
 	Style(ctx context.Context, id string) (store.Style, error)
 	AddItem(ctx context.Context, it store.Item) (store.Item, error)
 	AddRecording(ctx context.Context, songID, lyricsID, styleID string, seeds []int64) (store.Recording, error)
+	AddRetake(ctx context.Context, songID, lyricsID, styleID, sourceTakeID string, keepSeconds float64, seeds []int64) (store.Recording, error)
 	Recording(ctx context.Context, id string) (store.Recording, error)
 	ClaimRecording(ctx context.Context) (store.Recording, bool, error)
 	RunningRecordings(ctx context.Context) ([]store.Recording, error)
@@ -79,12 +116,21 @@ type Store interface {
 	UpdateTake(ctx context.Context, t store.Take) error
 	SetSeed(ctx context.Context, takeID string, seed int64) error
 	UseTake(ctx context.Context, songID, takeID string) error
+	Take(ctx context.Context, id string) (store.Take, error)
+	QueueAlign(ctx context.Context, takeID string) error
+	ClaimAlign(ctx context.Context) (store.Take, bool, error)
+	RequeueAligns(ctx context.Context) error
+	SetLines(ctx context.Context, takeID string, lines []store.Line, fidelity, extra float64) error
+	FailAlign(ctx context.Context, takeID string) error
+	SetReasons(ctx context.Context, reasons map[string]string) error
 }
 
 // Worker is the worker on the Mac; *Client has it.
 type Worker interface {
 	Info(ctx context.Context) (workerapi.Info, error)
 	Record(ctx context.Context, req workerapi.RecordRequest) ([]workerapi.Take, error)
+	Retake(ctx context.Context, id string, req workerapi.RetakeRequest) ([]workerapi.Take, error)
+	Lines(ctx context.Context, id string, req workerapi.AlignRequest) (workerapi.Alignment, error)
 	Take(ctx context.Context, id string) (workerapi.Take, error)
 	Stop(ctx context.Context, id string) (workerapi.Take, error)
 	Audio(ctx context.Context, id string, dst io.Writer) error
@@ -102,6 +148,8 @@ type Options struct {
 	CallTimeout time.Duration
 	// AudioTimeout bounds the download of one take; 10 min.
 	AudioTimeout time.Duration
+	// LinesTimeout bounds listening for one take's lines: the call lasts as long as the listening; 20 min.
+	LinesTimeout time.Duration
 	// StopTimeout bounds stopping a cancelled song's takes, all together: Cancel answers a request; 5 s.
 	StopTimeout time.Duration
 	// StatusTimeout bounds the worker's answer to Status, StatusTTL is how long that answer is reused; 2 s and 3 s.
@@ -127,6 +175,7 @@ func (o Options) withDefaults() Options {
 	def(&o.RetryMax, 30*time.Second)
 	def(&o.CallTimeout, 30*time.Second)
 	def(&o.AudioTimeout, 10*time.Minute)
+	def(&o.LinesTimeout, 20*time.Minute)
 	def(&o.StopTimeout, 5*time.Second)
 	def(&o.StatusTimeout, 2*time.Second)
 	def(&o.StatusTTL, 3*time.Second)
@@ -152,6 +201,8 @@ type Queue struct {
 
 	// wake holds at most one token: a recording was queued since the loop last looked.
 	wake chan struct{}
+	// alignWake is the same for the listening: a take was queued for it.
+	alignWake chan struct{}
 
 	mu sync.Mutex
 	// current is the recording the loop works on, interrupt what makes it look at its status now.
@@ -166,7 +217,7 @@ type Queue struct {
 // New returns a queue over st that records at w and keeps the audio below dataDir. Run works it off.
 func New(st Store, w Worker, n api.Notifier, dataDir string, log *slog.Logger, o Options) *Queue {
 	return &Queue{st: st, w: w, n: n, dataDir: dataDir, log: log, o: o.withDefaults(), now: time.Now,
-		wake: make(chan struct{}, 1)}
+		wake: make(chan struct{}, 1), alignWake: make(chan struct{}, 1)}
 }
 
 // Record queues count takes of the song (0 means DefaultCount) and puts the recording's card into the thread.
@@ -202,6 +253,54 @@ func (q *Queue) Record(ctx context.Context, songID, lyricsID, styleID string, co
 	if err != nil {
 		return "", err
 	}
+	return q.announce(ctx, rec)
+}
+
+// Retake queues a take that keeps the first seconds of that take and records the rest again, from the versions the
+// take was recorded from, and puts the recording's card into the thread. Always one take, whatever count says: the
+// music service refuses a second retake while the first renders. ErrNoTake when the take is not a finished one of
+// the song, ErrOutside when seconds does not lie inside it, ErrNoRetake when the loaded music model cannot do it.
+func (q *Queue) Retake(ctx context.Context, songID, takeID string, seconds float64, _ int) (string, error) {
+	take, err := q.st.Take(ctx, takeID)
+	if errors.Is(err, store.ErrNotFound) {
+		return "", ErrNoTake
+	}
+	if err != nil {
+		return "", err
+	}
+	// Without the worker's id there is nothing at the Mac to record on from.
+	if take.SongID != songID || take.Status != store.TakeDone || take.Audio == "" || take.WorkerRef == "" {
+		return "", ErrNoTake
+	}
+	if math.IsNaN(seconds) || seconds <= 0 || seconds >= take.Seconds {
+		return "", ErrOutside
+	}
+	from, err := q.st.Recording(ctx, take.RecordingID)
+	if errors.Is(err, store.ErrNotFound) {
+		return "", ErrNoTake
+	}
+	if err != nil {
+		return "", err
+	}
+	// Said now where it is known, instead of by a recording that fails later. A Mac that does not answer leaves it
+	// open: the recording waits for it, and the worker refuses it then if it must.
+	if model := q.workerStatus(ctx).Model; model != "" && !strings.Contains(strings.ToLower(model), retakeModel) {
+		return "", ErrNoRetake
+	}
+	rec, err := q.st.AddRetake(ctx, songID, from.LyricsID, from.StyleID, takeID, seconds, make([]int64, 1))
+	if errors.Is(err, store.ErrNotFound) {
+		// Deleted since it was read.
+		return "", ErrNoTake
+	}
+	if err != nil {
+		return "", err
+	}
+	return q.announce(ctx, rec)
+}
+
+// announce puts a queued recording's card into the thread and wakes the loop.
+func (q *Queue) announce(ctx context.Context, rec store.Recording) (string, error) {
+	songID := rec.SongID
 	if _, err := q.st.AddItem(ctx, store.Item{SongID: songID, Kind: store.ItemRecording, Ref: rec.ID}); err != nil {
 		// Without its card nobody would see the recording, or could cancel it.
 		if ferr := q.st.FinishRecording(context.WithoutCancel(ctx), rec.ID, store.RecordingFailed, "no card: "+err.Error()); ferr != nil {
@@ -235,6 +334,16 @@ func (q *Queue) Cancel(ctx context.Context, songID string) error {
 	q.mu.Unlock()
 	// The page learns of the cancel before the worker does: a sleeping Mac must not hold it back.
 	q.n.Changed(songID)
+	// Their takes are over now: those already listened to have nothing left to wait for.
+	for _, r := range recs {
+		changed, err := q.rank(context.WithoutCancel(ctx), r.ID)
+		if err != nil {
+			q.log.ErrorContext(ctx, "say which take leads", "recording", r.ID, logging.Err(err))
+		}
+		if changed {
+			q.n.Changed(songID)
+		}
+	}
 
 	// The caller going away must not leave the Mac recording.
 	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), q.o.StopTimeout)
@@ -306,6 +415,13 @@ func (q *Queue) workerStatus(ctx context.Context) api.Status {
 // leaves a running recording as it is: the next Run picks it up and follows the takes the worker already has.
 func (q *Queue) Run(ctx context.Context) error {
 	q.sweep()
+	// The listening for lines has the same lifetime, beside the recordings: it never holds one up.
+	listened := make(chan struct{})
+	go func() {
+		defer close(listened)
+		q.listen(ctx)
+	}()
+	defer func() { <-listened }()
 	retry := q.backoff()
 	var resume []store.Recording
 	for {
@@ -423,7 +539,7 @@ func (q *Queue) work(ctx context.Context, id string) {
 		case len(running) > 0:
 			changed, reached, final := false, false, 0
 			for _, t := range running {
-				p := q.poll(wctx, log, t)
+				p := q.poll(wctx, log, rec, t)
 				switch {
 				case p.fault != nil:
 					tries[t.ID]++
@@ -483,8 +599,12 @@ func gaveUp(n int, err error) string {
 // not ready is asked again after a pause, for as long as the recording is wanted; one that refuses the request
 // fails those takes, and so does one that keeps answering with another error.
 func (q *Queue) send(ctx, wctx context.Context, log *slog.Logger, rec store.Recording, unsent []store.Take, retry *backoff, tries map[string]int) (outcome, []store.Take) {
-	req, err := q.request(wctx, rec, len(unsent))
-	if errors.Is(err, store.ErrNotFound) || errors.Is(err, ErrNoStyle) {
+	// The same takes are asked for under the same name, also after a restart: a worker that started them and
+	// whose answer was lost answers again instead of recording them twice. Takes are stored in order, so the first
+	// one without an id names the rest.
+	key := rec.ID + "/" + unsent[0].ID
+	ask, err := q.prepare(wctx, rec, unsent, key)
+	if errors.Is(err, store.ErrNotFound) || errors.Is(err, ErrNoStyle) || errors.Is(err, errNoSource) {
 		q.failTakes(wctx, log, unsent, "nothing to record from: "+err.Error())
 		return goOn, nil
 	}
@@ -495,15 +615,13 @@ func (q *Queue) send(ctx, wctx context.Context, log *slog.Logger, rec store.Reco
 		}
 		return goOn, nil
 	}
-	// The same takes are asked for under the same name, also after a restart: a worker that started them and
-	// whose answer was lost answers again instead of recording them twice. Takes are stored in order, so the first
-	// one without an id names the rest.
-	req.Key = rec.ID + "/" + unsent[0].ID
 
-	started, err := q.record(ctx, req)
+	started, err := q.record(ctx, ask)
 	if err != nil {
 		reason := ""
 		switch {
+		case occupied(err):
+			// Waited for like a busy worker, for as long as the recording is wanted.
 		case refused(err):
 			log.WarnContext(ctx, "the worker refused the recording", logging.Err(err))
 			reason = err.Error()
@@ -562,7 +680,7 @@ func (q *Queue) send(ctx, wctx context.Context, log *slog.Logger, rec store.Reco
 // record asks the worker for takes. The call is bound to neither a cancel nor, at once, a shutdown: cut short
 // after the worker took it, it would lose the ids of takes that then run with nobody to follow or stop them. A
 // shutdown leaves it ShutdownGrace for the answer, so a Mac that is away does not hold the process.
-func (q *Queue) record(ctx context.Context, req workerapi.RecordRequest) ([]workerapi.Take, error) {
+func (q *Queue) record(ctx context.Context, ask asker) ([]workerapi.Take, error) {
 	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), q.o.CallTimeout)
 	defer cancel()
 	stop := context.AfterFunc(ctx, func() {
@@ -575,7 +693,36 @@ func (q *Queue) record(ctx context.Context, req workerapi.RecordRequest) ([]work
 		}
 	})
 	defer stop()
-	return q.w.Record(cctx, req)
+	return ask(cctx)
+}
+
+// asker asks the worker for a recording's takes.
+type asker func(ctx context.Context) ([]workerapi.Take, error)
+
+// prepare builds the request for the takes the worker does not have yet: a recording from scratch, or one that
+// records on from a take the worker still has.
+func (q *Queue) prepare(ctx context.Context, rec store.Recording, unsent []store.Take, key string) (asker, error) {
+	if rec.SourceTakeID == "" {
+		req, err := q.request(ctx, rec, len(unsent))
+		if err != nil {
+			return nil, err
+		}
+		req.Key = key
+		return func(ctx context.Context) ([]workerapi.Take, error) { return q.w.Record(ctx, req) }, nil
+	}
+	src, err := q.st.Take(ctx, rec.SourceTakeID)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, errNoSource
+	}
+	if err != nil {
+		return nil, err
+	}
+	if src.WorkerRef == "" {
+		return nil, errNoSource
+	}
+	// The seed is 0 unless somebody stored one: the worker draws it then, as for a recording from scratch.
+	req := workerapi.RetakeRequest{Seconds: rec.KeepSeconds, Seed: unsent[0].Seed, Count: len(unsent), Key: key}
+	return func(ctx context.Context) ([]workerapi.Take, error) { return q.w.Retake(ctx, src.WorkerRef, req) }, nil
 }
 
 // request builds what the worker is asked from the recording's versions.
@@ -651,7 +798,7 @@ type polled struct {
 }
 
 // poll asks the worker about one take and stores what changed.
-func (q *Queue) poll(ctx context.Context, log *slog.Logger, t store.Take) polled {
+func (q *Queue) poll(ctx context.Context, log *slog.Logger, rec store.Recording, t store.Take) polled {
 	log = log.With("take", t.ID)
 	cctx, cancel := context.WithTimeout(ctx, q.o.CallTimeout)
 	wt, err := q.w.Take(cctx, t.WorkerRef)
@@ -722,6 +869,9 @@ func (q *Queue) poll(ctx context.Context, log *slog.Logger, t store.Take) polled
 			return polled{reached: true}
 		}
 		changed = true
+		if fetched != "" {
+			q.wantLines(ctx, log, rec, t)
+		}
 	}
 	if err == nil && wt.Seed != 0 && wt.Seed != t.Seed {
 		if err := q.st.SetSeed(ctx, t.ID, wt.Seed); err == nil {
@@ -835,6 +985,10 @@ func (q *Queue) finish(ctx context.Context, rec store.Recording) error {
 		if err := q.st.UseTake(ctx, rec.SongID, first.ID); err != nil && !errors.Is(err, store.ErrNotFound) {
 			return err
 		}
+	}
+	// Before the recording ends: a failure here is tried again with the finish.
+	if _, err := q.rank(ctx, rec.ID); err != nil {
+		return err
 	}
 	if err := q.st.FinishRecording(ctx, rec.ID, store.RecordingDone, ""); err != nil {
 		return err
