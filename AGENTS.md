@@ -12,6 +12,11 @@ Songs from a chat: lyrics, cover and renders refined in conversation. `backend/`
   absicherung"). Worker: thin proxy before `acemusic` (localhost only), no state of its own.
 - Audience: enthusiasts without music or mixing experience (owner). `docs/ux.md` binds every screen. No
   publishing features (owner: "ohne publishing aspekte").
+- `align/` (Python, `uv`, started by the worker, Apple Silicon only): Whisper says THAT a line is sung, forced
+  alignment says WHEN; Whisper's own line starts are off by 1-4 s on singing. mlx-whisper, not faster-whisper
+  (2 s against 35 s per take, same words). Full mix is enough: vocal stem moved starts by ≤ 0.06 s.
+- `acemusic` continues a take from a point only for songs of its Flash model, one at a time, and cancels a
+  running song it is asked to retake: the worker refuses that first.
 - Parts meet only in `backend/internal/api` and `backend/internal/workerapi`; build and test against those.
 - Out leaves MP3 320 only, tagged, timed lyrics as SYLT: `../music` plays them, M4A has no common field for it.
 - LLMs through `toolkit/llmwire`, by role: chat `glm-5.3-flash`, writing (lyrics, style, names) a Claude model.
