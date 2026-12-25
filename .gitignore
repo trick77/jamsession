@@ -12,6 +12,7 @@
 /ACE-Music-V1-Flash/
 /bin/
 /library/
+/library-variants/
 /songs/
 # UI tools run from the root by mistake leave a cache here.
 /node_modules/
