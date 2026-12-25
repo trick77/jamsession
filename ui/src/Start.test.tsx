@@ -1,4 +1,10 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { expect, test, vi } from "vitest";
 import App from "./App";
 import { hueOf } from "./hue";
@@ -57,8 +63,11 @@ test("the library shows the songs as tiles, grouped by artist", async () => {
       .getByRole("link", { name: /Speisewagen/ })
       .style.getPropertyValue("--hue"),
   ).toBe(String(hueOf("c")));
-  expect(document.documentElement.style.getPropertyValue("--hue")).toBe(
-    String(hueOf("Nachtzug")),
+  // The page is coloured in an effect, a moment after the tiles are there.
+  await waitFor(() =>
+    expect(document.documentElement.style.getPropertyValue("--hue")).toBe(
+      String(hueOf("Nachtzug")),
+    ),
   );
 });
 
