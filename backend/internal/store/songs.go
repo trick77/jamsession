@@ -232,9 +232,20 @@ func (s *Store) UseStyle(ctx context.Context, songID, styleID string) error {
 	return s.use(ctx, useStyle, songID, styleID)
 }
 
-// UseTake makes a take the song's current one.
+// UseTake makes a take the song's current one because the user chose it: from then on no recording leads the song
+// (LeadTake), so the ranking leaves the choice alone, also when the take chosen is the one the queue had picked.
 func (s *Store) UseTake(ctx context.Context, songID, takeID string) error {
-	return s.use(ctx, useTake, songID, takeID)
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, useTake, takeID, s.stamp().UnixMilli(), songID, takeID, songID)
+		if err != nil {
+			return err
+		}
+		if err := affected(res); err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE recordings SET led = '' WHERE song_id = ? AND led <> ''`, songID)
+		return err
+	})
 }
 
 // UseCover makes a cover the song's current one.

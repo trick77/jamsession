@@ -58,14 +58,74 @@ func (q *Queue) wantLines(ctx context.Context, log *slog.Logger, rec store.Recor
 		}
 		return
 	}
+	q.wakeListening()
+}
+
+// wakeListening makes the listening loop look again: a take waits for it, or a recording it waited for ended.
+func (q *Queue) wakeListening() {
 	select {
 	case q.alignWake <- struct{}{}:
 	default:
 	}
 }
 
+// rendering reports whether the queue works on a recording: the Mac renders for it, or is about to.
+func (q *Queue) rendering() bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.current != ""
+}
+
+// anyLanguage is what the worker is sent for a language nobody can name: its aligner then detects it.
+const anyLanguage = "auto"
+
+// twoLetters are the three-letter codes (ISO 639-2, both spellings) of the languages most sung, by the two letters
+// the aligner knows them under.
+var twoLetters = map[string]string{
+	"deu": "de", "ger": "de",
+	"eng": "en",
+	"fra": "fr", "fre": "fr",
+	"ita": "it",
+	"spa": "es",
+	"por": "pt",
+	"nld": "nl", "dut": "nl",
+}
+
+// listenLanguage is the lyrics' language as the worker takes it for listening: the code in lower case, two letters
+// for the common three-letter ones, a region kept as it is written ("pt-BR"). Whatever is no such code, an empty
+// language first of all, is anyLanguage: the worker turns down a language it cannot read, and the take would
+// never get its lines.
+func listenLanguage(code string) string {
+	parts := strings.Split(strings.ReplaceAll(strings.TrimSpace(code), "_", "-"), "-")
+	lang := strings.ToLower(parts[0])
+	if two, ok := twoLetters[lang]; ok {
+		lang = two
+	}
+	if len(lang) != 2 && len(lang) != 3 {
+		return anyLanguage
+	}
+	for _, c := range lang {
+		if c < 'a' || c > 'z' {
+			return anyLanguage
+		}
+	}
+	// A region that is none is left out, the language stands without it.
+	for _, part := range parts[1:] {
+		if part == "" {
+			return lang
+		}
+		for _, c := range part {
+			if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') {
+				return lang
+			}
+		}
+	}
+	return strings.Join(append([]string{lang}, parts[1:]...), "-")
+}
+
 // listen works off the takes that wait to be listened to, one at a time and the oldest first, until ctx ends. A
-// take it was listening to then waits again.
+// take it was listening to then waits again. None is claimed while a recording is worked on: listening and
+// rendering share the Mac's GPU, and the recording goes first. The end of every recording wakes the loop.
 func (q *Queue) listen(ctx context.Context) {
 	retry := q.backoff()
 	// What a crash left marked running nobody listens to any more.
@@ -86,6 +146,14 @@ func (q *Queue) listen(ctx context.Context) {
 	// timeouts counts, per take, the listenings in a row that ran out of time. In memory only, as work's tries.
 	timeouts := map[string]int{}
 	for ctx.Err() == nil {
+		if q.rendering() {
+			// Waited for, however long: no try of any take is counted meanwhile.
+			select {
+			case <-ctx.Done():
+			case <-q.alignWake:
+			}
+			continue
+		}
 		t, ok, err := q.st.ClaimAlign(ctx)
 		switch {
 		case err != nil:
@@ -148,8 +216,11 @@ func (q *Queue) hear(ctx context.Context, t store.Take, timeouts map[string]int)
 	}
 
 	cctx, cancel := context.WithTimeout(ctx, q.o.LinesTimeout)
-	al, err := q.w.Lines(cctx, t.WorkerRef, workerapi.AlignRequest{Lyrics: lyrics.Body, Language: lyrics.Language})
-	timedOut := errors.Is(cctx.Err(), context.DeadlineExceeded)
+	al, err := q.w.Lines(cctx, t.WorkerRef, workerapi.AlignRequest{Lyrics: lyrics.Body, Language: listenLanguage(lyrics.Language)})
+	// An answer of the worker is never a listening that ran out of time: its 503 (the Mac renders, the aligner is
+	// busy) is waited for without end and counts against nothing.
+	var answered *StatusError
+	timedOut := errors.Is(cctx.Err(), context.DeadlineExceeded) && !errors.As(err, &answered)
 	cancel()
 	switch {
 	case err == nil:
@@ -231,6 +302,10 @@ func (q *Queue) requeue(ctx context.Context, log *slog.Logger, t store.Take) {
 
 // rank says which take of a recording leads, once nothing can change that any more: every take is over and none
 // waits to be listened to. Until then, and when nothing would change, it does nothing; true when it wrote.
+//
+// The song's current take follows: while it is still the one the queue itself picked from this recording, the
+// leader takes its place, and the song is told. A take the user chose is never moved; the store decides that in
+// the same transaction as the move.
 func (q *Queue) rank(ctx context.Context, recordingID string) (bool, error) {
 	rec, err := q.st.Recording(ctx, recordingID)
 	if errors.Is(err, store.ErrNotFound) {
@@ -247,19 +322,36 @@ func (q *Queue) rank(ctx context.Context, recordingID string) (bool, error) {
 		}
 	}
 	reasons := lead(rec.Takes)
-	same := true
+	wrote := false
 	for _, t := range rec.Takes {
 		if reason, ok := reasons[t.ID]; ok && reason != t.Reason {
-			same = false
+			wrote = true
 		}
 	}
-	if same {
-		return false, nil
+	if wrote {
+		if err := q.st.SetReasons(ctx, reasons); err != nil {
+			return false, fmt.Errorf("recording %s: %w", recordingID, err)
+		}
 	}
-	if err := q.st.SetReasons(ctx, reasons); err != nil {
-		return false, fmt.Errorf("recording %s: %w", recordingID, err)
+	// Also when the reasons stood already: the queue's pick may be younger than they are, or the move failed last
+	// time.
+	leader := ""
+	for id, reason := range reasons {
+		if reason != "" {
+			leader = id
+		}
 	}
-	return true, nil
+	if rec.Led == "" || leader == "" || leader == rec.Led {
+		return wrote, nil
+	}
+	moved, err := q.st.MoveLead(ctx, rec.ID, leader)
+	if err != nil {
+		return wrote, fmt.Errorf("recording %s: %w", recordingID, err)
+	}
+	if moved {
+		q.n.Changed(rec.SongID)
+	}
+	return wrote || moved, nil
 }
 
 // lead gives every take with audio its reason: the one that sings most of the text says so, the others say

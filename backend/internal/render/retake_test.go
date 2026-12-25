@@ -185,6 +185,82 @@ func TestRetake_OnlyTheFlashModel(t *testing.T) {
 	}
 }
 
+func TestRetake_TheModelThatRecordedTheTake(t *testing.T) {
+	for name, tc := range map[string]struct {
+		// recorded is the model loaded while the take was recorded, empty for a worker that did not say; loaded
+		// the one loaded when the retake is asked for.
+		recorded, loaded string
+		want             error
+		// asked is how often the worker is asked for its model by the retake.
+		asked int
+	}{
+		"recorded by flash, flash loaded":       {"ACE FLASH v2", "flash", nil, 1},
+		"recorded by another, flash loaded":     {"yue2", "flash", ErrNoRetake, 0},
+		"recorded by another, worker away":      {"yue2", "", ErrNoRetake, 0},
+		"recorded by flash, another loaded":     {"flash", "yue2", ErrNoRetake, 1},
+		"recorded by nobody known, flash":       {"", "Flash", nil, 1},
+		"recorded by nobody known, another":     {"", "yue2", ErrNoRetake, 1},
+		"recorded by nobody known, worker away": {"", "", nil, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t)
+			r.w.info.Model = tc.recorded
+			if tc.recorded == "" {
+				r.w.infoErr = errors.New("no route to host")
+			}
+			stop := r.run(r.q)
+			src := r.done(1)
+			stop()
+			if src.Model != tc.recorded {
+				t.Fatalf("recording stored model %q, want %q", src.Model, tc.recorded)
+			}
+			r.w.info.Model, r.w.infoErr = tc.loaded, nil
+			if tc.loaded == "" {
+				r.w.infoErr = errors.New("no route to host")
+			}
+			asked := r.w.infoCalls
+
+			id, err := r.q.Retake(t.Context(), r.song.ID, src.Takes[0].ID, 30, 1)
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("Retake: %v, want %v", err, tc.want)
+			}
+			if got := r.w.infoCalls - asked; got != tc.asked {
+				t.Fatalf("the worker asked %d times for its model, want %d", got, tc.asked)
+			}
+			n, _ := r.st.OpenRecordings(t.Context())
+			if tc.want != nil && (id != "" || n != 0) {
+				t.Fatalf("refused retake left recording %q, %d open", id, n)
+			}
+			if tc.want == nil && n != 1 {
+				t.Fatalf("%d recordings open, want the retake queued", n)
+			}
+		})
+	}
+}
+
+func TestRetake_StoresItsOwnModel(t *testing.T) {
+	r := newRig(t)
+	r.run(r.q)
+	src := r.done(1)
+	if src.Model != "flash" {
+		t.Fatalf("recording stored model %q, want flash", src.Model)
+	}
+	// The retake is recorded by what is loaded then, and its take is recorded on from by that.
+	r.w.setInfo(func(i *workerapi.Info) { i.Model = "Flash 2" })
+	id, err := r.q.Retake(t.Context(), r.song.ID, src.Takes[0].ID, 30, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.waitSent(id)
+	r.w.finish("w2", "second")
+	if rec := r.waitStatus(id, store.RecordingDone); rec.Model != "Flash 2" {
+		t.Fatalf("retake stored model %q, want the one loaded when it was recorded", rec.Model)
+	}
+	if got := r.recording(src.ID).Model; got != "flash" {
+		t.Fatalf("the source recording's model is %q now, want it kept", got)
+	}
+}
+
 // goneStore is the real store that loses a take on request.
 type goneStore struct {
 	*store.Store

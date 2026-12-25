@@ -40,18 +40,23 @@ var (
 	ErrCount = errors.New("render: between 1 and 8 takes")
 )
 
-// Errors of Retake.
+// Errors of Retake: the api's own, so a caller that knows only the api.Recorder tells them apart with errors.Is.
 var (
 	// ErrNoTake is a take nothing can be recorded on from: not the song's, not finished, or without audio.
-	ErrNoTake = errors.New("render: no finished take of the song by that id")
+	ErrNoTake = api.ErrNoTake
 	// ErrOutside is a point to record on from that does not lie inside the take.
-	ErrOutside = errors.New("render: the point lies outside the take")
-	// ErrNoRetake is a retake asked of a music model that cannot record on from a point.
-	ErrNoRetake = errors.New("render: the music model that recorded this take cannot continue from a point")
+	ErrOutside = api.ErrOutside
+	// ErrNoRetake is a retake of a take whose music model, or the one loaded now, cannot record on from a point.
+	ErrNoRetake = api.ErrNoRetake
 )
 
 // retakeModel is in the name of the only music model whose takes the service records on from, lower case.
 const retakeModel = "flash"
+
+// retakes reports whether the music model of that name can record on from a point.
+func retakes(model string) bool {
+	return strings.Contains(strings.ToLower(model), retakeModel)
+}
 
 // pauseFirst is in the music service's 400 for a retake asked while something else renders on the Mac.
 const pauseFirst = "Pause the running version first"
@@ -113,9 +118,11 @@ type Store interface {
 	OpenRecordings(ctx context.Context) (int, error)
 	FinishRecording(ctx context.Context, id, status, errText string) error
 	CancelRecordings(ctx context.Context, songID string) ([]store.Recording, error)
+	SetRecordingModel(ctx context.Context, id, model string) error
 	UpdateTake(ctx context.Context, t store.Take) error
 	SetSeed(ctx context.Context, takeID string, seed int64) error
-	UseTake(ctx context.Context, songID, takeID string) error
+	LeadTake(ctx context.Context, recordingID, takeID string) error
+	MoveLead(ctx context.Context, recordingID, takeID string) (bool, error)
 	Take(ctx context.Context, id string) (store.Take, error)
 	QueueAlign(ctx context.Context, takeID string) error
 	ClaimAlign(ctx context.Context) (store.Take, bool, error)
@@ -201,7 +208,7 @@ type Queue struct {
 
 	// wake holds at most one token: a recording was queued since the loop last looked.
 	wake chan struct{}
-	// alignWake is the same for the listening: a take was queued for it.
+	// alignWake is the same for the listening: a take was queued for it, or a recording ended that it waited for.
 	alignWake chan struct{}
 
 	mu sync.Mutex
@@ -259,7 +266,8 @@ func (q *Queue) Record(ctx context.Context, songID, lyricsID, styleID string, co
 // Retake queues a take that keeps the first seconds of that take and records the rest again, from the versions the
 // take was recorded from, and puts the recording's card into the thread. Always one take, whatever count says: the
 // music service refuses a second retake while the first renders. ErrNoTake when the take is not a finished one of
-// the song, ErrOutside when seconds does not lie inside it, ErrNoRetake when the loaded music model cannot do it.
+// the song, ErrOutside when seconds does not lie inside it, ErrNoRetake when the music model that recorded the take
+// or the one loaded now cannot do it.
 func (q *Queue) Retake(ctx context.Context, songID, takeID string, seconds float64, _ int) (string, error) {
 	take, err := q.st.Take(ctx, takeID)
 	if errors.Is(err, store.ErrNotFound) {
@@ -282,9 +290,15 @@ func (q *Queue) Retake(ctx context.Context, songID, takeID string, seconds float
 	if err != nil {
 		return "", err
 	}
-	// Said now where it is known, instead of by a recording that fails later. A Mac that does not answer leaves it
-	// open: the recording waits for it, and the worker refuses it then if it must.
-	if model := q.workerStatus(ctx).Model; model != "" && !strings.Contains(strings.ToLower(model), retakeModel) {
+	// Said now where it is known, instead of by a recording that fails later. The model that recorded the take
+	// decides first: the service continues only its own takes, whatever is loaded by now. A take from before that
+	// was stored leaves it to the loaded model alone.
+	if from.Model != "" && !retakes(from.Model) {
+		return "", ErrNoRetake
+	}
+	// The loaded model has to do the recording. A Mac that does not answer leaves it open: the recording waits for
+	// it, and the worker refuses it then if it must.
+	if model := q.workerStatus(ctx).Model; model != "" && !retakes(model) {
 		return "", ErrNoRetake
 	}
 	rec, err := q.st.AddRetake(ctx, songID, from.LyricsID, from.StyleID, takeID, seconds, make([]int64, 1))
@@ -415,13 +429,6 @@ func (q *Queue) workerStatus(ctx context.Context) api.Status {
 // leaves a running recording as it is: the next Run picks it up and follows the takes the worker already has.
 func (q *Queue) Run(ctx context.Context) error {
 	q.sweep()
-	// The listening for lines has the same lifetime, beside the recordings: it never holds one up.
-	listened := make(chan struct{})
-	go func() {
-		defer close(listened)
-		q.listen(ctx)
-	}()
-	defer func() { <-listened }()
 	retry := q.backoff()
 	var resume []store.Recording
 	for {
@@ -440,6 +447,14 @@ func (q *Queue) Run(ctx context.Context) error {
 	for _, rec := range resume {
 		q.work(ctx, rec.ID)
 	}
+	// The listening for lines runs from here on, between the recordings: it never holds one up, and it starts
+	// only now because what was picked up above may still have been rendering.
+	listened := make(chan struct{})
+	go func() {
+		defer close(listened)
+		q.listen(ctx)
+	}()
+	defer func() { <-listened }()
 	retry.reset()
 	for ctx.Err() == nil {
 		rec, ok, err := q.st.ClaimRecording(ctx)
@@ -484,6 +499,8 @@ func (q *Queue) work(ctx context.Context, id string) {
 		q.mu.Lock()
 		q.current, q.interrupt = "", nil
 		q.mu.Unlock()
+		// The Mac renders nothing of ours any more: the takes that waited for that are listened to now.
+		q.wakeListening()
 	}()
 
 	log := q.log.With("recording", id)
@@ -664,6 +681,16 @@ func (q *Queue) send(ctx, wctx context.Context, log *slog.Logger, rec store.Reco
 			_ = q.st.SetSeed(sctx, t.ID, started[i].Seed)
 		}
 	}
+	// Whether a take can be recorded on from later is a question of the model that records it now. After the ids,
+	// which must not wait for another call; a worker that does not say leaves it open, for the next send to ask.
+	if rec.Model == "" && len(sent) > 0 {
+		sctx := context.WithoutCancel(ctx)
+		if model := q.loaded(sctx); model != "" {
+			if err := q.st.SetRecordingModel(sctx, rec.ID, model); err != nil && !errors.Is(err, store.ErrNotFound) {
+				log.ErrorContext(ctx, "store the music model", logging.Err(err))
+			}
+		}
+	}
 
 	// A cancel that came while the worker was asked found no takes to stop: they are stopped here.
 	cur, err := q.st.Recording(context.WithoutCancel(ctx), rec.ID)
@@ -694,6 +721,18 @@ func (q *Queue) record(ctx context.Context, ask asker) ([]workerapi.Take, error)
 	})
 	defer stop()
 	return ask(cctx)
+}
+
+// loaded asks the worker which music model it has loaded; empty when it does not say. Not Status's answer, which
+// may be seconds old: this is stored for good.
+func (q *Queue) loaded(ctx context.Context) string {
+	cctx, cancel := context.WithTimeout(ctx, q.o.StatusTimeout)
+	defer cancel()
+	info, err := q.w.Info(cctx)
+	if err != nil {
+		return ""
+	}
+	return info.Model
 }
 
 // asker asks the worker for a recording's takes.
@@ -949,7 +988,8 @@ func (q *Queue) fetch(ctx context.Context, t store.Take) (name string, err error
 }
 
 // finish ends a recording whose takes are all over: done when at least one has audio. A song that has no current
-// take yet gets the first of them.
+// take yet gets the first of them, as the queue's own pick: the ranking may still replace it (rank) until the user
+// chooses a take.
 func (q *Queue) finish(ctx context.Context, rec store.Recording) error {
 	var first *store.Take
 	var reasons []string
@@ -982,7 +1022,7 @@ func (q *Queue) finish(ctx context.Context, rec store.Recording) error {
 		return err
 	}
 	if song.TakeID == "" {
-		if err := q.st.UseTake(ctx, rec.SongID, first.ID); err != nil && !errors.Is(err, store.ErrNotFound) {
+		if err := q.st.LeadTake(ctx, rec.ID, first.ID); err != nil && !errors.Is(err, store.ErrNotFound) {
 			return err
 		}
 	}

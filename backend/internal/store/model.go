@@ -178,7 +178,12 @@ type Recording struct {
 	// take's beginning and record the rest again. Empty and 0 for a recording from scratch.
 	SourceTakeID string  `json:"sourceTakeId"`
 	KeepSeconds  float64 `json:"keepSeconds"`
-	Takes        []Take  `json:"takes"`
+	// Model is the music model that recorded the takes, as the worker names it; empty while unknown.
+	Model string `json:"model"`
+	// Led is the take of this recording that the queue itself made the song's current one; empty when it made
+	// none, or when the user has chosen a take since.
+	Led   string `json:"-"`
+	Takes []Take `json:"takes"`
 }
 
 // How far the listening for a take's lines is.
