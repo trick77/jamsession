@@ -135,6 +135,9 @@ type Recorder interface {
 	// Record queues takes of the song from those versions and returns the recording's id. count is the number of
 	// variants; it adds the recording's card to the thread itself.
 	Record(ctx context.Context, songID, lyricsID, styleID string, count int) (string, error)
+	// Retake queues takes that keep the first seconds of that take and record the rest again, from the versions
+	// the take was recorded from, and returns the new recording's id. It adds the recording's card itself.
+	Retake(ctx context.Context, songID, takeID string, seconds float64, count int) (string, error)
 	// Cancel stops the song's queued and running recordings.
 	Cancel(ctx context.Context, songID string) error
 	// Status says whether the worker answers and how much waits.

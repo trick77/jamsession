@@ -3,7 +3,9 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
+	"fmt"
 )
 
 func scanItem(rows *sql.Rows) (Item, error) {
@@ -53,42 +55,80 @@ func (s *Store) Items(ctx context.Context, songID string) ([]Item, error) {
 func scanRecording(rows *sql.Rows) (Recording, error) {
 	var r Recording
 	var created, finished int64
-	err := rows.Scan(&r.ID, &r.SongID, &r.LyricsID, &r.StyleID, &r.Status, &r.Error, &created, &finished)
+	err := rows.Scan(&r.ID, &r.SongID, &r.LyricsID, &r.StyleID, &r.Status, &r.Error, &created, &finished,
+		&r.SourceTakeID, &r.KeepSeconds)
 	r.CreatedAt, r.FinishedAt = fromMillis(created), fromMillis(finished)
 	r.Takes = []Take{}
 	return r, err
 }
 
-const recordingColumns = `id, song_id, lyrics_id, style_id, status, error, created_at, finished_at`
+const recordingColumns = `id, song_id, lyrics_id, style_id, status, error, created_at, finished_at, source_take_id,
+	keep_seconds`
 
 func scanTake(rows *sql.Rows) (Take, error) {
 	var t Take
 	var created int64
+	var lines string
 	err := rows.Scan(&t.ID, &t.RecordingID, &t.SongID, &t.Seed, &t.WorkerRef, &t.Status, &t.Stage, &t.Fraction, &t.Plan,
-		&t.Seconds, &t.Rating, &t.Reason, &t.Audio, &t.Error, &created)
+		&t.Seconds, &t.Rating, &t.Reason, &t.Align, &lines, &t.Fidelity, &t.Extra, &t.Audio, &t.Error, &created)
+	if err != nil {
+		return t, err
+	}
 	t.CreatedAt = fromMillis(created)
 	t.HasAudio = t.Audio != ""
-	return t, err
+	if lines != "" {
+		if err := json.Unmarshal([]byte(lines), &t.Lines); err != nil {
+			return t, fmt.Errorf("take %s: lines: %w", t.ID, err)
+		}
+	}
+	if t.Lines == nil {
+		t.Lines = []Line{}
+	}
+	return t, nil
 }
 
 const takeColumns = `id, recording_id, song_id, seed, worker_ref, status, stage, fraction, plan, seconds, rating, reason,
-	audio, error, created_at`
+	align, lines, fidelity, extra, audio, error, created_at`
 
 // AddRecording queues a recording of the song from those versions, with one take per seed.
 func (s *Store) AddRecording(ctx context.Context, songID, lyricsID, styleID string, seeds []int64) (Recording, error) {
-	r := Recording{ID: newID(), SongID: songID, LyricsID: lyricsID, StyleID: styleID, Status: RecordingQueued,
-		CreatedAt: s.stamp(), Takes: []Take{}}
+	return s.addRecording(ctx, Recording{SongID: songID, LyricsID: lyricsID, StyleID: styleID}, seeds)
+}
+
+// AddRetake queues a recording "from here on": its takes keep keepSeconds of the source take's beginning and record
+// the rest again. ErrNotFound when the source take is not one of the song's.
+func (s *Store) AddRetake(ctx context.Context, songID, lyricsID, styleID, sourceTakeID string, keepSeconds float64, seeds []int64) (Recording, error) {
+	return s.addRecording(ctx, Recording{SongID: songID, LyricsID: lyricsID, StyleID: styleID, SourceTakeID: sourceTakeID,
+		KeepSeconds: keepSeconds}, seeds)
+}
+
+func (s *Store) addRecording(ctx context.Context, r Recording, seeds []int64) (Recording, error) {
+	songID := r.SongID
+	r.ID, r.Status, r.CreatedAt, r.Takes = newID(), RecordingQueued, s.stamp(), []Take{}
 	err := s.tx(ctx, func(tx *sql.Tx) error {
 		if err := s.touch(ctx, tx, songID); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, `INSERT INTO recordings (id, song_id, lyrics_id, style_id, created_at) VALUES (?, ?, ?, ?, ?)`,
-			r.ID, r.SongID, r.LyricsID, r.StyleID, r.CreatedAt.UnixMilli())
+		if r.SourceTakeID != "" {
+			var n int
+			err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM takes WHERE id = ? AND song_id = ?`, r.SourceTakeID, songID).Scan(&n)
+			if err != nil {
+				return err
+			}
+			if n == 0 {
+				return ErrNotFound
+			}
+		}
+		_, err := tx.ExecContext(ctx,
+			`INSERT INTO recordings (id, song_id, lyrics_id, style_id, created_at, source_take_id, keep_seconds) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+			r.ID, r.SongID, r.LyricsID, r.StyleID, r.CreatedAt.UnixMilli(), r.SourceTakeID, r.KeepSeconds)
 		if err != nil {
 			return err
 		}
 		for _, seed := range seeds {
-			t := Take{ID: newID(), RecordingID: r.ID, SongID: songID, Seed: seed, Status: TakeQueued, CreatedAt: r.CreatedAt}
+			// As the row reads back: no lines, shares unknown.
+			t := Take{ID: newID(), RecordingID: r.ID, SongID: songID, Seed: seed, Status: TakeQueued, Lines: []Line{},
+				Fidelity: -1, Extra: -1, CreatedAt: r.CreatedAt}
 			_, err := tx.ExecContext(ctx, `INSERT INTO takes (id, recording_id, song_id, seed, created_at) VALUES (?, ?, ?, ?, ?)`,
 				t.ID, t.RecordingID, t.SongID, t.Seed, t.CreatedAt.UnixMilli())
 			if err != nil {
@@ -227,11 +267,13 @@ func (s *Store) Take(ctx context.Context, id string) (Take, error) {
 }
 
 // UpdateTake stores what the worker reported about a take: everything but its id, recording, song, seed and rating.
+// Align, Lines, Fidelity, Extra and Reason are left alone too: the caller holds a take read earlier, and writing
+// them back would wipe a listening or a ranking that finished in between.
 func (s *Store) UpdateTake(ctx context.Context, t Take) error {
 	res, err := s.db.ExecContext(ctx,
-		`UPDATE takes SET worker_ref = ?, status = ?, stage = ?, fraction = ?, plan = ?, seconds = ?, reason = ?, audio = ?,
+		`UPDATE takes SET worker_ref = ?, status = ?, stage = ?, fraction = ?, plan = ?, seconds = ?, audio = ?,
 		 error = ? WHERE id = ?`,
-		t.WorkerRef, t.Status, t.Stage, t.Fraction, t.Plan, t.Seconds, t.Reason, t.Audio, t.Error, t.ID)
+		t.WorkerRef, t.Status, t.Stage, t.Fraction, t.Plan, t.Seconds, t.Audio, t.Error, t.ID)
 	if err != nil {
 		return err
 	}
@@ -254,6 +296,101 @@ func (s *Store) RateTake(ctx context.Context, takeID string, rating int) error {
 		return err
 	}
 	return affected(res)
+}
+
+// QueueAlign asks for the take's lines to be listened for. A take already queued, running or done stays as it is;
+// ErrNotFound for an unknown take.
+func (s *Store) QueueAlign(ctx context.Context, takeID string) error {
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `UPDATE takes SET align = ? WHERE id = ? AND align IN (?, ?)`,
+			AlignQueued, takeID, AlignNone, AlignFailed)
+		if err != nil {
+			return err
+		}
+		// A row left alone and a row that is not there both change nothing.
+		var n int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM takes WHERE id = ?`, takeID).Scan(&n); err != nil {
+			return err
+		}
+		if n == 0 {
+			return ErrNotFound
+		}
+		return nil
+	})
+}
+
+// ClaimAlign takes the oldest take that waits to be listened to and has its audio, and marks it running; false
+// when none waits.
+func (s *Store) ClaimAlign(ctx context.Context) (Take, bool, error) {
+	var t Take
+	err := s.tx(ctx, func(tx *sql.Tx) error {
+		var id string
+		err := tx.QueryRowContext(ctx,
+			`SELECT id FROM takes WHERE align = ? AND audio <> '' ORDER BY created_at, rowid LIMIT 1`, AlignQueued).Scan(&id)
+		if err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, `UPDATE takes SET align = ? WHERE id = ?`, AlignRunning, id); err != nil {
+			return err
+		}
+		t, err = one(ctx, tx, scanTake, `SELECT `+takeColumns+` FROM takes WHERE id = ?`, id)
+		return err
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return Take{}, false, nil
+	}
+	if err != nil {
+		return Take{}, false, err
+	}
+	return t, true, nil
+}
+
+// RequeueAligns puts the takes marked running back in the queue: after a restart nobody listens to them any more.
+func (s *Store) RequeueAligns(ctx context.Context) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE takes SET align = ? WHERE align = ?`, AlignQueued, AlignRunning)
+	return err
+}
+
+// SetLines stores what the listening found for a take and marks it done.
+func (s *Store) SetLines(ctx context.Context, takeID string, lines []Line, fidelity, extra float64) error {
+	if lines == nil {
+		lines = []Line{}
+	}
+	text, err := json.Marshal(lines)
+	if err != nil {
+		return err
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE takes SET align = ?, lines = ?, fidelity = ?, extra = ? WHERE id = ?`,
+		AlignDone, string(text), fidelity, extra, takeID)
+	if err != nil {
+		return err
+	}
+	return affected(res)
+}
+
+// FailAlign marks the listening for a take as failed; QueueAlign may ask again.
+func (s *Store) FailAlign(ctx context.Context, takeID string) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE takes SET align = ? WHERE id = ?`, AlignFailed, takeID)
+	if err != nil {
+		return err
+	}
+	return affected(res)
+}
+
+// SetReasons stores why each take is shown where it is, by take id, all or none. A take that is gone is skipped:
+// its song may have been deleted while the reasons were written.
+func (s *Store) SetReasons(ctx context.Context, reasons map[string]string) error {
+	if len(reasons) == 0 {
+		return nil
+	}
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		for id, reason := range reasons {
+			if _, err := tx.ExecContext(ctx, `UPDATE takes SET reason = ? WHERE id = ?`, reason, id); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // AudioFiles lists the audio file names of the song's takes, for removal with the song.

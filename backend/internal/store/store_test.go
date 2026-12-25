@@ -233,7 +233,10 @@ func TestRecordings(t *testing.T) {
 	take := got.Takes[0]
 	take.WorkerRef, take.Status, take.Stage, take.Fraction = "w1", TakeRunning, "music", 0.5
 	check(t, s.UpdateTake(ctx, take))
-	take.Status, take.Stage, take.Fraction, take.Plan, take.Seconds, take.Audio, take.Reason = TakeDone, "", 1, `{"bpm":84}`, 181.5, "a.mp3", "singt den ganzen Text"
+	take.Status, take.Stage, take.Fraction, take.Plan, take.Seconds, take.Audio = TakeDone, "", 1, `{"bpm":84}`, 181.5, "a.mp3"
+	check(t, s.UpdateTake(ctx, take))
+	check(t, s.SetReasons(ctx, map[string]string{take.ID: "singt den ganzen Text"}))
+	take.Reason = "" // a stale take written back does not wipe the reason
 	check(t, s.UpdateTake(ctx, take))
 	check(t, s.SetSeed(ctx, take.ID, 42))
 	check(t, s.RateTake(ctx, take.ID, 1))
@@ -325,6 +328,13 @@ func TestClosed(t *testing.T) {
 		"AddStyle":         func() error { _, err := s.AddStyle(ctx, Style{SongID: "x"}); return err }(),
 		"AddItem":          func() error { _, err := s.AddItem(ctx, Item{SongID: "x"}); return err }(),
 		"AddRecording":     func() error { _, err := s.AddRecording(ctx, "x", "", "", nil); return err }(),
+		"AddRetake":        func() error { _, err := s.AddRetake(ctx, "x", "", "", "y", 1, nil); return err }(),
+		"ClaimAlign":       func() error { _, _, err := s.ClaimAlign(ctx); return err }(),
+		"QueueAlign":       s.QueueAlign(ctx, "x"),
+		"RequeueAligns":    s.RequeueAligns(ctx),
+		"SetLines":         s.SetLines(ctx, "x", nil, 0, 0),
+		"FailAlign":        s.FailAlign(ctx, "x"),
+		"SetReasons":       s.SetReasons(ctx, map[string]string{"x": "y"}),
 		"ClaimRecording":   func() error { _, _, err := s.ClaimRecording(ctx); return err }(),
 		"RunningRecording": func() error { _, err := s.RunningRecordings(ctx); return err }(),
 		"CancelRecordings": func() error { _, err := s.CancelRecordings(ctx, "x"); return err }(),
