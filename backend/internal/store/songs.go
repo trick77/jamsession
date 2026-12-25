@@ -126,20 +126,28 @@ func (s *Store) Artists(ctx context.Context) ([]Artist, error) {
 func scanLyrics(rows *sql.Rows) (Lyrics, error) {
 	var l Lyrics
 	var created int64
-	err := rows.Scan(&l.ID, &l.SongID, &l.Body, &l.Language, &created)
+	err := rows.Scan(&l.ID, &l.SongID, &l.BaseID, &l.Body, &l.Language, &created)
 	l.CreatedAt = fromMillis(created)
 	return l, err
 }
 
+const lyricsColumns = `id, song_id, base_id, body, language, created_at`
+
 // AddLyrics stores a new version of the song's words. It does not become the current one: UseLyrics does that.
 func (s *Store) AddLyrics(ctx context.Context, songID, body, language string) (Lyrics, error) {
-	l := Lyrics{ID: newID(), SongID: songID, Body: body, Language: language, CreatedAt: s.stamp()}
+	return s.AddLyricsFrom(ctx, songID, "", body, language)
+}
+
+// AddLyricsFrom is AddLyrics for a version rewritten from baseID, so its card can show what changed against the
+// version it came from, which is not always the one made just before.
+func (s *Store) AddLyricsFrom(ctx context.Context, songID, baseID, body, language string) (Lyrics, error) {
+	l := Lyrics{ID: newID(), SongID: songID, BaseID: baseID, Body: body, Language: language, CreatedAt: s.stamp()}
 	err := s.tx(ctx, func(tx *sql.Tx) error {
 		if err := s.touch(ctx, tx, songID); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, `INSERT INTO lyrics (id, song_id, body, language, created_at) VALUES (?, ?, ?, ?, ?)`,
-			l.ID, l.SongID, l.Body, l.Language, l.CreatedAt.UnixMilli())
+		_, err := tx.ExecContext(ctx, `INSERT INTO lyrics (`+lyricsColumns+`) VALUES (?, ?, ?, ?, ?, ?)`,
+			l.ID, l.SongID, l.BaseID, l.Body, l.Language, l.CreatedAt.UnixMilli())
 		return err
 	})
 	if err != nil {
@@ -150,7 +158,7 @@ func (s *Store) AddLyrics(ctx context.Context, songID, body, language string) (L
 
 // Lyrics is the lyrics version of that id.
 func (s *Store) Lyrics(ctx context.Context, id string) (Lyrics, error) {
-	return one(ctx, s.db, scanLyrics, `SELECT id, song_id, body, language, created_at FROM lyrics WHERE id = ?`, id)
+	return one(ctx, s.db, scanLyrics, `SELECT `+lyricsColumns+` FROM lyrics WHERE id = ?`, id)
 }
 
 func scanStyle(rows *sql.Rows) (Style, error) {

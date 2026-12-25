@@ -10,7 +10,7 @@
 //	DELETE /api/songs/{id}                 → 204
 //	POST   /api/songs/{id}/messages        Message → 202; the answer arrives in the thread
 //	POST   /api/songs/{id}/use             Use → store.Song
-//	POST   /api/songs/{id}/cancel          → 204; stops the answer being written and the song's recordings
+//	POST   /api/songs/{id}/cancel          Cancel → 204; stops the answer being written, or the song's recordings
 //	GET    /api/songs/{id}/events          server-sent events: "changed" whenever the thread should be read again
 //	POST   /api/takes/{id}/rating          Rating → 204
 //	GET    /api/takes/{id}/audio           the take's MP3, with Range support
@@ -63,6 +63,18 @@ type Use struct {
 	Title    string `json:"title,omitempty"`
 }
 
+// Cancel names what to stop: each button stops only what its label says.
+type Cancel struct {
+	// What is CancelAnswer or CancelRecording.
+	What string `json:"what"`
+}
+
+// What a Cancel stops.
+const (
+	CancelAnswer    = "answer"
+	CancelRecording = "recording"
+)
+
 // Rating keeps (1), drops (-1) or unrates (0) a take.
 type Rating struct {
 	Rating int `json:"rating"`
@@ -92,8 +104,11 @@ type Talker interface {
 	// means the message was not taken. One answer per song at a time: a message that arrives while an answer is
 	// being written waits for it.
 	Say(ctx context.Context, songID string, msg Message) error
-	// Cancel stops the answer being written for the song, if any. What it already put into the thread stays.
+	// Cancel stops the answer being written for the song, if any, and returns once it has ended: nothing of that
+	// turn is written or queued afterwards. What it already put into the thread stays.
 	Cancel(songID string)
+	// Answering reports whether an answer for the song is being written or waits its turn.
+	Answering(songID string) bool
 }
 
 // Recorder is the recording queue.

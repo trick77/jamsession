@@ -33,6 +33,8 @@ type Song struct {
 type Lyrics struct {
 	ID     string `json:"id"`
 	SongID string `json:"songId"`
+	// BaseID is the version this one was rewritten from; empty for a first draft.
+	BaseID string `json:"baseId"`
 	Body   string `json:"body"`
 	// Language is the sung language as a code ("de"); empty lets the model detect it.
 	Language  string    `json:"language"`
@@ -133,7 +135,7 @@ const (
 //	user       {"marks": [api.Mark]}
 //	assistant  {"suggestions": ["...", ...]}   at most three next things to say
 //	names      {"what": "title" | "artist", "names": ["...", ...]}
-//	note       {"fix": "..."}                  the message to send when the user accepts the proposed fix
+//	note       {"fix": "...", "marks": [api.Mark]}   the message to send when the user accepts the proposed fix
 //
 // Table: items
 type Item struct {
@@ -183,4 +185,7 @@ type Thread struct {
 	Styles     []Style     `json:"styles"`
 	Recordings []Recording `json:"recordings"`
 	Exclusions []Exclusion `json:"exclusions"`
+	// Answering is true while an answer to the song's last message is being written or waits its turn. Not
+	// stored: the HTTP layer sets it from the conversation, so it is false again after a restart.
+	Answering bool `json:"answering"`
 }

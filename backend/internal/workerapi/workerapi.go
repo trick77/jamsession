@@ -63,6 +63,10 @@ type RecordRequest struct {
 	Seed int64 `json:"seed,omitempty"`
 	// Count is the number of takes, 1 to 8; 0 means 1.
 	Count int `json:"count,omitempty"`
+	// Key names the request. A request repeated with a key the worker has seen starts nothing and gets the first
+	// answer again: the app repeats a request whose answer it lost, and must not get the takes twice. Empty: no
+	// such protection. The worker forgets keys when it restarts.
+	Key string `json:"key,omitempty"`
 }
 
 // RecordResponse lists the takes a request started, in order.
