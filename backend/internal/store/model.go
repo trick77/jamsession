@@ -2,27 +2,56 @@ package store
 
 import "time"
 
-// Artist is who a song is by. For now a name; sound, imagery and voice follow.
+// Artist is who a song is by, and what makes them recognisable from song to song. The four texts are prose for the
+// reader, in the reader's language; the writing model reads them when it writes for the artist.
 //
 // Table: artists
 type Artist struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	// Sound is how their music sounds: voice, instruments, mood.
+	Sound string `json:"sound"`
+	// Look is what their covers look like.
+	Look string `json:"look"`
+	// Voice is how their lyrics speak: person, tone, subjects.
+	Voice string `json:"voice"`
+	// Proven is what has worked for them before, kept as short notes.
+	Proven string `json:"proven"`
+	// Hue is the page colour (0 to 359) while a song of theirs has no cover; -1 for none chosen.
+	Hue       int       `json:"hue"`
+	CreatedAt time.Time `json:"createdAt"`
+	UpdatedAt time.Time `json:"updatedAt"`
+}
+
+// Album groups songs of one artist.
+//
+// Table: albums
+type Album struct {
 	ID        string    `json:"id"`
-	Name      string    `json:"name"`
+	ArtistID  string    `json:"artistId"`
+	Title     string    `json:"title"`
 	CreatedAt time.Time `json:"createdAt"`
 }
 
-// Song is one song and its conversation. LyricsID, StyleID and TakeID name the versions that count ("Stand");
-// empty means none yet.
+// Song is one song and its conversation. LyricsID, StyleID, TakeID and CoverID name the versions that count
+// ("Stand"); empty means none yet.
 //
 // Table: songs
 type Song struct {
-	ID        string    `json:"id"`
-	ArtistID  string    `json:"artistId"`
-	Artist    string    `json:"artist"`
-	Title     string    `json:"title"`
-	LyricsID  string    `json:"lyricsId"`
-	StyleID   string    `json:"styleId"`
-	TakeID    string    `json:"takeId"`
+	ID       string `json:"id"`
+	ArtistID string `json:"artistId"`
+	Artist   string `json:"artist"`
+	AlbumID  string `json:"albumId"`
+	Album    string `json:"album"`
+	// Track is the song's place on its album, from 1; 0 for none.
+	Track    int    `json:"track"`
+	Title    string `json:"title"`
+	LyricsID string `json:"lyricsId"`
+	StyleID  string `json:"styleId"`
+	TakeID   string `json:"takeId"`
+	CoverID  string `json:"coverId"`
+	// Hue is the page colour for the song: its current cover's, else its artist's; -1 for neither. Not stored.
+	Hue       int       `json:"hue"`
 	CreatedAt time.Time `json:"createdAt"`
 	UpdatedAt time.Time `json:"updatedAt"`
 }
@@ -46,14 +75,80 @@ type Lyrics struct {
 //
 // Table: styles
 type Style struct {
-	ID        string    `json:"id"`
-	SongID    string    `json:"songId"`
-	Summary   string    `json:"summary"`
-	Caption   string    `json:"caption"`
-	BPM       int       `json:"bpm"`
-	Keyscale  string    `json:"keyscale"`
-	Beats     int       `json:"beats"`
-	Seconds   int       `json:"seconds"`
+	ID       string `json:"id"`
+	SongID   string `json:"songId"`
+	Summary  string `json:"summary"`
+	Caption  string `json:"caption"`
+	BPM      int    `json:"bpm"`
+	Keyscale string `json:"keyscale"`
+	Beats    int    `json:"beats"`
+	Seconds  int    `json:"seconds"`
+	// SheetID is the style sheet this version was written from; empty for none.
+	SheetID   string    `json:"sheetId"`
+	CreatedAt time.Time `json:"createdAt"`
+}
+
+// Cover statuses.
+const (
+	CoverQueued    = "queued"
+	CoverRunning   = "running"
+	CoverDone      = "done"
+	CoverFailed    = "failed"
+	CoverCancelled = "cancelled"
+)
+
+// Cover is one version of a song's picture.
+//
+// Table: covers
+type Cover struct {
+	ID     string `json:"id"`
+	SongID string `json:"songId"`
+	// BaseID is the version this one was edited from; empty for a new picture.
+	BaseID string `json:"baseId"`
+	// Summary says in the reader's language what the picture shows.
+	Summary string `json:"summary"`
+	// Prompt is what the image model was given.
+	Prompt string `json:"prompt"`
+	// Lettering is what the picture should spell; empty for a picture without writing.
+	Lettering string `json:"lettering"`
+	// Read is what a second look found written on the finished picture; it differs from Lettering when the image
+	// model misspelt it.
+	Read   string `json:"read"`
+	Model  string `json:"model"`
+	Status string `json:"status"`
+	// File is the picture's name below the data directory; empty until it is fetched.
+	File     string `json:"-"`
+	HasImage bool   `json:"hasImage"`
+	// Hue is the picture's main colour (0 to 359); -1 until it was looked at.
+	Hue         int       `json:"hue"`
+	CostNanoUSD int64     `json:"costNanoUsd"`
+	Error       string    `json:"-"`
+	CreatedAt   time.Time `json:"createdAt"`
+}
+
+// Source is a page a style sheet was written from.
+//
+// Table: -
+type Source struct {
+	Title string `json:"title"`
+	URL   string `json:"url"`
+}
+
+// Sheet is a style sheet: how a named song, artist or genre sounds, looked up and written down. A saved sheet
+// outlives the song it was looked up for.
+//
+// Table: sheets
+type Sheet struct {
+	ID     string `json:"id"`
+	SongID string `json:"songId"`
+	// Name is what was looked up, as the reader would say it ("Nachtzug nach Chur von den Gleisarbeitern").
+	Name string `json:"name"`
+	// Summary is the sound in the reader's language, without studio words.
+	Summary string `json:"summary"`
+	// Traits is the same for the writing model: English, concrete, and without any artist or song name.
+	Traits    string    `json:"traits"`
+	Sources   []Source  `json:"sources"`
+	Saved     bool      `json:"saved"`
 	CreatedAt time.Time `json:"createdAt"`
 }
 
@@ -127,10 +222,12 @@ const (
 	ItemStyle     = "style"
 	ItemRecording = "recording"
 	ItemNote      = "note"
+	ItemCover     = "cover"
+	ItemSheet     = "sheet"
 )
 
 // Item is one entry of a song's thread: something said, or a card. Ref names the row a card shows (lyrics, style,
-// recording). Data is JSON by kind, or empty:
+// recording, cover, sheet). Data is JSON by kind, or empty:
 //
 //	user       {"marks": [api.Mark]}
 //	assistant  {"suggestions": ["...", ...]}   at most three next things to say
@@ -175,6 +272,15 @@ type Run struct {
 	CreatedAt    time.Time `json:"createdAt"`
 }
 
+// ArtistPage is an artist with everything their page shows.
+//
+// Table: -
+type ArtistPage struct {
+	Artist Artist  `json:"artist"`
+	Albums []Album `json:"albums"`
+	Songs  []Song  `json:"songs"`
+}
+
 // Thread is a song with everything its page shows.
 //
 // Table: -
@@ -184,6 +290,9 @@ type Thread struct {
 	Lyrics     []Lyrics    `json:"lyrics"`
 	Styles     []Style     `json:"styles"`
 	Recordings []Recording `json:"recordings"`
+	Covers     []Cover     `json:"covers"`
+	// Sheets are the style sheets the thread's cards show.
+	Sheets     []Sheet     `json:"sheets"`
 	Exclusions []Exclusion `json:"exclusions"`
 	// Answering is true while an answer to the song's last message is being written or waits its turn. Not
 	// stored: the HTTP layer sets it from the conversation, so it is false again after a restart.

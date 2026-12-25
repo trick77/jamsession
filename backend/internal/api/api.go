@@ -10,11 +10,18 @@
 //	DELETE /api/songs/{id}                 → 204
 //	POST   /api/songs/{id}/messages        Message → 202; the answer arrives in the thread
 //	POST   /api/songs/{id}/use             Use → store.Song
-//	POST   /api/songs/{id}/cancel          Cancel → 204; stops the answer being written, or the song's recordings
+//	POST   /api/songs/{id}/cancel          Cancel → 204; stops the answer, the song's recordings or its covers
 //	GET    /api/songs/{id}/events          server-sent events: "changed" whenever the thread should be read again
 //	POST   /api/takes/{id}/rating          Rating → 204
 //	GET    /api/takes/{id}/audio           the take's MP3, with Range support
-//	GET    /api/takes/{id}/download        the same file as an attachment, tagged (title, artist, lyrics)
+//	GET    /api/takes/{id}/download        the same file as an attachment, tagged (title, artist, album, lyrics,
+//	                                       cover)
+//	GET    /api/covers/{id}/image          the cover's picture; it never changes, so it may be cached for good
+//	GET    /api/artists                    → []store.Artist
+//	GET    /api/artists/{id}               → store.ArtistPage
+//	POST   /api/artists/{id}/change        ArtistChange → store.Artist; answers when the profile is rewritten
+//	GET    /api/sheets                     → []store.Sheet, the saved ones
+//	POST   /api/sheets/{id}/save           Save → 204
 //	GET    /api/status                     → Status
 //
 // An error is {"error": "..."} with a status of 400 and above; the text is for the log, the UI shows its own.
@@ -60,12 +67,13 @@ type Use struct {
 	LyricsID string `json:"lyricsId,omitempty"`
 	StyleID  string `json:"styleId,omitempty"`
 	TakeID   string `json:"takeId,omitempty"`
+	CoverID  string `json:"coverId,omitempty"`
 	Title    string `json:"title,omitempty"`
 }
 
 // Cancel names what to stop: each button stops only what its label says.
 type Cancel struct {
-	// What is CancelAnswer or CancelRecording.
+	// What is CancelAnswer, CancelRecording or CancelCover.
 	What string `json:"what"`
 }
 
@@ -73,7 +81,18 @@ type Cancel struct {
 const (
 	CancelAnswer    = "answer"
 	CancelRecording = "recording"
+	CancelCover     = "cover"
 )
+
+// ArtistChange says in the user's words what should change about an artist ("klingt rauer, mehr Gitarre").
+type ArtistChange struct {
+	Text string `json:"text"`
+}
+
+// Save keeps a style sheet for other songs, or lets it go again.
+type Save struct {
+	Saved bool `json:"saved"`
+}
 
 // Rating keeps (1), drops (-1) or unrates (0) a take.
 type Rating struct {
@@ -121,6 +140,78 @@ type Recorder interface {
 	// Status says whether the worker answers and how much waits.
 	Status(ctx context.Context) Status
 }
+
+// CoverRequest asks for a picture. The conversation has it written by the studio and hands it on.
+type CoverRequest struct {
+	// BaseID is the cover to edit; empty paints a new picture.
+	BaseID string
+	// Summary says in the reader's language what the picture shows.
+	Summary string
+	// Prompt is for the image model: the whole picture for a new one, only the change for an edit.
+	Prompt string
+	// Lettering is what the picture should spell; empty for a picture without writing.
+	Lettering string
+}
+
+// Painter makes covers in the background, one at a time.
+type Painter interface {
+	// Paint queues a cover for the song, adds its card to the thread and returns its id. When the picture is
+	// there it is looked at once (what is written on it, its main colour), and it becomes the song's cover if
+	// the song has none or if the cover it was edited from is the current one.
+	Paint(ctx context.Context, songID string, req CoverRequest) (string, error)
+	// Cancel stops the song's queued and running covers.
+	Cancel(ctx context.Context, songID string) error
+}
+
+// Artists rewrites an artist's profile from what the user says about it.
+type Artists interface {
+	// Change answers when the profile is rewritten and stored.
+	Change(ctx context.Context, artistID, text string) error
+}
+
+// ImageRequest asks the image service for one picture.
+type ImageRequest struct {
+	Prompt string
+	// Lettering is true when the picture must spell something: the service then uses its model that can write.
+	Lettering bool
+	// Base and BaseMime are the picture to edit; nil paints a new one.
+	Base     []byte
+	BaseMime string
+}
+
+// Image is a finished picture. Mime is "image/jpeg", "image/png" or "image/webp".
+type Image struct {
+	Data        []byte
+	Mime        string
+	Model       string
+	CostNanoUSD int64
+}
+
+// Imager is the image service.
+type Imager interface {
+	Make(ctx context.Context, req ImageRequest) (Image, error)
+}
+
+// Looker looks at a finished cover: what is written on it (empty for nothing) and its main colour as a hue from
+// 0 to 359. lettering is what it should spell, to compare against.
+type Looker interface {
+	Look(ctx context.Context, songID string, img []byte, mime, lettering string) (read string, hue int, err error)
+}
+
+// SearchResult is one page a web search found.
+type SearchResult struct {
+	Title   string
+	URL     string
+	Content string
+}
+
+// Searcher is the web search.
+type Searcher interface {
+	Search(ctx context.Context, query string) ([]SearchResult, error)
+}
+
+// CoverName is where a cover's picture lives, below the data directory. ext is "jpg", "png" or "webp".
+func CoverName(coverID, ext string) string { return "covers/" + coverID + "." + ext }
 
 // AudioName is where a take's MP3 lives, below the data directory. The queue writes it there and stores the name
 // with the take; deleting a song removes it by this name even when the row never got it.

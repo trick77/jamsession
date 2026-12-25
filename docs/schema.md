@@ -2,19 +2,82 @@
 
 # Database schema
 
-9 tables; the diagram is at the end. Go types are the `model.go` structs whose rows they hold.
+12 tables; the diagram is at the end. Go types are the `model.go` structs whose rows they hold.
+
+## albums
+
+Go types:
+
+- `store.Album` (internal/store): Album groups songs of one artist.
+
+| Column | Type | Null | Default | PK |
+| --- | --- | --- | --- | --- |
+| `id` | TEXT | no |  | 1 |
+| `artist_id` | TEXT | yes |  |  |
+| `title` | TEXT | no |  |  |
+| `created_at` | INTEGER | no |  |  |
+
+Foreign keys:
+
+- `artist_id` → `artists` (`id`), on delete SET NULL
+
+Indexes:
+
+- `albums_artist` (`artist_id`)
 
 ## artists
 
 Go types:
 
-- `store.Artist` (internal/store): Artist is who a song is by. For now a name; sound, imagery and voice follow.
+- `store.Artist` (internal/store): Artist is who a song is by, and what makes them recognisable from song to song. The four texts are prose for the reader, in the reader's language; the writing model reads them when it writes for the artist.
 
 | Column | Type | Null | Default | PK |
 | --- | --- | --- | --- | --- |
 | `id` | TEXT | no |  | 1 |
 | `name` | TEXT | no |  |  |
 | `created_at` | INTEGER | no |  |  |
+| `sound` | TEXT | no | `''` |  |
+| `look` | TEXT | no | `''` |  |
+| `voice` | TEXT | no | `''` |  |
+| `proven` | TEXT | no | `''` |  |
+| `hue` | INTEGER | no | `-1` |  |
+| `updated_at` | INTEGER | no | `0` |  |
+
+## covers
+
+Go types:
+
+- `store.Cover` (internal/store): Cover is one version of a song's picture.
+
+| Column | Type | Null | Default | PK |
+| --- | --- | --- | --- | --- |
+| `id` | TEXT | no |  | 1 |
+| `song_id` | TEXT | no |  |  |
+| `base_id` | TEXT | no | `''` |  |
+| `summary` | TEXT | no | `''` |  |
+| `prompt` | TEXT | no |  |  |
+| `lettering` | TEXT | no | `''` |  |
+| `read` | TEXT | no | `''` |  |
+| `model` | TEXT | no | `''` |  |
+| `status` | TEXT | no | `'queued'` |  |
+| `file` | TEXT | no | `''` |  |
+| `hue` | INTEGER | no | `-1` |  |
+| `cost_nano_usd` | INTEGER | no | `0` |  |
+| `error` | TEXT | no | `''` |  |
+| `created_at` | INTEGER | no |  |  |
+
+Foreign keys:
+
+- `song_id` → `songs` (`id`), on delete CASCADE
+
+Indexes:
+
+- `covers_song` (`song_id`)
+- `covers_status` (`status`, `created_at`)
+
+Checks:
+
+- `CHECK (status IN ('queued', 'running', 'done', 'failed', 'cancelled'))`
 
 ## exclusions
 
@@ -37,7 +100,7 @@ Foreign keys:
 
 Go types:
 
-- `store.Item` (internal/store): Item is one entry of a song's thread: something said, or a card. Ref names the row a card shows (lyrics, style, recording). Data is JSON by kind, or empty:
+- `store.Item` (internal/store): Item is one entry of a song's thread: something said, or a card. Ref names the row a card shows (lyrics, style, recording, cover, sheet). Data is JSON by kind, or empty:
 
 | Column | Type | Null | Default | PK |
 | --- | --- | --- | --- | --- |
@@ -60,7 +123,7 @@ Indexes:
 
 Checks:
 
-- `CHECK (kind IN ('user', 'assistant', 'names', 'lyrics', 'style', 'recording', 'note'))`
+- `CHECK (kind IN ('user', 'assistant', 'names', 'lyrics', 'style', 'recording', 'note', 'cover', 'sheet'))`
 
 ## lyrics
 
@@ -138,11 +201,40 @@ Foreign keys:
 
 - `song_id` → `songs` (`id`), on delete SET NULL
 
+## sheets
+
+Go types:
+
+- `store.Sheet` (internal/store): Sheet is a style sheet: how a named song, artist or genre sounds, looked up and written down. A saved sheet outlives the song it was looked up for.
+
+| Column | Type | Null | Default | PK |
+| --- | --- | --- | --- | --- |
+| `id` | TEXT | no |  | 1 |
+| `song_id` | TEXT | yes |  |  |
+| `name` | TEXT | no |  |  |
+| `summary` | TEXT | no |  |  |
+| `traits` | TEXT | no |  |  |
+| `sources` | TEXT | no | `'[]'` |  |
+| `saved` | INTEGER | no | `0` |  |
+| `created_at` | INTEGER | no |  |  |
+
+Foreign keys:
+
+- `song_id` → `songs` (`id`), on delete SET NULL
+
+Indexes:
+
+- `sheets_song` (`song_id`)
+
+Checks:
+
+- `CHECK (saved IN (0, 1))`
+
 ## songs
 
 Go types:
 
-- `store.Song` (internal/store): Song is one song and its conversation. LyricsID, StyleID and TakeID name the versions that count ("Stand"); empty means none yet.
+- `store.Song` (internal/store): Song is one song and its conversation. LyricsID, StyleID, TakeID and CoverID name the versions that count ("Stand"); empty means none yet.
 
 | Column | Type | Null | Default | PK |
 | --- | --- | --- | --- | --- |
@@ -154,9 +246,13 @@ Go types:
 | `take_id` | TEXT | no | `''` |  |
 | `created_at` | INTEGER | no |  |  |
 | `updated_at` | INTEGER | no |  |  |
+| `cover_id` | TEXT | no | `''` |  |
+| `album_id` | TEXT | yes |  |  |
+| `track` | INTEGER | no | `0` |  |
 
 Foreign keys:
 
+- `album_id` → `albums` (`id`), on delete SET NULL
 - `artist_id` → `artists` (`id`), on delete SET NULL
 
 ## styles
@@ -176,6 +272,7 @@ Go types:
 | `beats` | INTEGER | no | `0` |  |
 | `seconds` | INTEGER | no | `0` |  |
 | `created_at` | INTEGER | no |  |  |
+| `sheet_id` | TEXT | no | `''` |  |
 
 Foreign keys:
 
@@ -226,6 +323,25 @@ Checks:
 
 ## Types not stored as rows
 
+### store.ArtistPage
+
+In `internal/store`. ArtistPage is an artist with everything their page shows.
+
+| Field | Type | Doc |
+| --- | --- | --- |
+| `Artist` | `Artist` |  |
+| `Albums` | `[]Album` |  |
+| `Songs` | `[]Song` |  |
+
+### store.Source
+
+In `internal/store`. Source is a page a style sheet was written from.
+
+| Field | Type | Doc |
+| --- | --- | --- |
+| `Title` | `string` |  |
+| `URL` | `string` |  |
+
 ### store.Thread
 
 In `internal/store`. Thread is a song with everything its page shows.
@@ -237,6 +353,8 @@ In `internal/store`. Thread is a song with everything its page shows.
 | `Lyrics` | `[]Lyrics` |  |
 | `Styles` | `[]Style` |  |
 | `Recordings` | `[]Recording` |  |
+| `Covers` | `[]Cover` |  |
+| `Sheets` | `[]Sheet` | Sheets are the style sheets the thread's cards show. |
 | `Exclusions` | `[]Exclusion` |  |
 | `Answering` | `bool` | Answering is true while an answer to the song's last message is being written or waits its turn. Not stored: the HTTP layer sets it from the conversation, so it is false again after a restart. |
 
@@ -244,9 +362,37 @@ In `internal/store`. Thread is a song with everything its page shows.
 
 ```mermaid
 erDiagram
+    albums {
+        TEXT id PK
+        TEXT artist_id FK
+        TEXT title
+        INTEGER created_at
+    }
     artists {
         TEXT id PK
         TEXT name
+        INTEGER created_at
+        TEXT sound
+        TEXT look
+        TEXT voice
+        TEXT proven
+        INTEGER hue
+        INTEGER updated_at
+    }
+    covers {
+        TEXT id PK
+        TEXT song_id FK
+        TEXT base_id
+        TEXT summary
+        TEXT prompt
+        TEXT lettering
+        TEXT read
+        TEXT model
+        TEXT status
+        TEXT file
+        INTEGER hue
+        INTEGER cost_nano_usd
+        TEXT error
         INTEGER created_at
     }
     exclusions {
@@ -295,6 +441,16 @@ erDiagram
         INTEGER ms
         INTEGER created_at
     }
+    sheets {
+        TEXT id PK
+        TEXT song_id FK
+        TEXT name
+        TEXT summary
+        TEXT traits
+        TEXT sources
+        INTEGER saved
+        INTEGER created_at
+    }
     songs {
         TEXT id PK
         TEXT artist_id FK
@@ -304,6 +460,9 @@ erDiagram
         TEXT take_id
         INTEGER created_at
         INTEGER updated_at
+        TEXT cover_id
+        TEXT album_id FK
+        INTEGER track
     }
     styles {
         TEXT id PK
@@ -315,6 +474,7 @@ erDiagram
         INTEGER beats
         INTEGER seconds
         INTEGER created_at
+        TEXT sheet_id
     }
     takes {
         TEXT id PK
@@ -333,11 +493,15 @@ erDiagram
         TEXT error
         INTEGER created_at
     }
+    albums }o--o| artists : "artist_id"
+    covers }o--|| songs : "song_id"
     exclusions }o--o| songs : "song_id"
     items }o--|| songs : "song_id"
     lyrics }o--|| songs : "song_id"
     recordings }o--|| songs : "song_id"
     runs }o--o| songs : "song_id"
+    sheets }o--o| songs : "song_id"
+    songs }o--o| albums : "album_id"
     songs }o--o| artists : "artist_id"
     styles }o--|| songs : "song_id"
     takes }o--|| songs : "song_id"

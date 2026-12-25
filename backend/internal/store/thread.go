@@ -291,6 +291,13 @@ func (s *Store) Thread(ctx context.Context, songID string) (Thread, error) {
 	if th.Recordings, err = s.withTakes(ctx, s.db, recs); err != nil {
 		return Thread{}, err
 	}
+	if th.Covers, err = collect(ctx, s.db, scanCover,
+		`SELECT `+coverColumns+` FROM covers WHERE song_id = ? ORDER BY created_at, rowid`, songID); err != nil {
+		return Thread{}, err
+	}
+	if th.Sheets, err = s.threadSheets(ctx, songID); err != nil {
+		return Thread{}, err
+	}
 	if th.Exclusions, err = s.Exclusions(ctx, songID); err != nil {
 		return Thread{}, err
 	}
