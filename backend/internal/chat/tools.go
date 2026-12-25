@@ -579,7 +579,8 @@ func (t *turn) exclude(text string, everywhere bool) (string, error) {
 	}
 	t.changed()
 	return fmt.Sprintf("Remembered: %q holds for every version written from now on. The text and style as they "+
-		"stand were NOT changed; change them if they have it.", text), nil
+		"stand were NOT changed, nor any version written earlier in this answer; change them if they have it. "+
+		"The text's section headings name instruments too.", text), nil
 }
 
 // removeExclusion forgets an exclusion, found by its text or a part of it.
