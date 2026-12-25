@@ -94,9 +94,8 @@
     position: sticky;
     top: 0;
     z-index: 3;
-    background: hsl(var(--hue) 34% 9% / 0.62);
-    backdrop-filter: blur(18px);
-    -webkit-backdrop-filter: blur(18px);
+    /* Solid: the thread's text passing under the Stand must not read through it. */
+    background: hsl(var(--hue) 34% 9%);
   }
   .bar {
     display: flex;
