@@ -34,7 +34,7 @@ export function whoList(songs: Song[], known: Artist[]): string[] {
   return [...new Set([...artistsOf(songs), ...known.map((a) => a.name)])];
 }
 
-// Adds "im Stil «name»" to what is typed, or takes it out again.
+// Adds 'in the style of "name"' to what is typed, or takes it out again.
 export function toggleStyle(text: string, name: string): string {
   const phrase = copy.start.inStyle(name);
   if (!text.includes(phrase)) return `${text.trimEnd()} ${phrase}`.trimStart();

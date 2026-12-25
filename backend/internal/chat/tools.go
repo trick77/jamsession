@@ -75,7 +75,7 @@ var tools = []llmwire.Tool{
 				`sound ("klingt wie Kraftwerk"): what they named, and nothing else. Never what the song is about, ` +
 				`never the artist the song goes under. Not together with sheet.`),
 			"like_is_song": boolean("True when the person names one particular song as the model."),
-			"no_recording": boolean(`True only when the person said not to record yet ("noch nicht aufnehmen").`),
+			"no_recording": boolean(`True only when the person said not to record yet ("do not record yet").`),
 		}),
 	},
 	{
@@ -132,7 +132,7 @@ var tools = []llmwire.Tool{
 		Parameters: object([]string{"instruction"}, map[string]any{
 			"instruction": str("What should change about the picture, in the person's words."),
 			"cover": map[string]any{"type": "integer", "description": "Only when the person means another picture " +
-				`than the one that counts ("das erste Cover", "das ohne Mond"): its number in the list of covers.`},
+				`than the one that counts ("the first cover", "the one without the moon"): its number in the list of covers.`},
 		}),
 	},
 	{
@@ -145,7 +145,7 @@ var tools = []llmwire.Tool{
 		Description: "Show three name ideas on a card; the person picks one by tapping.",
 		Parameters: object([]string{"what"}, map[string]any{
 			"what":        map[string]any{"type": "string", "enum": []string{studio.NameTitle, studio.NameArtist, studio.NameAlbum}},
-			"instruction": str(`A wish for the names, if the person gave one ("kürzer", "auf Englisch").`),
+			"instruction": str(`A wish for the names, if the person gave one ("shorter", "in English").`),
 		}),
 	},
 	{
@@ -179,7 +179,7 @@ var tools = []llmwire.Tool{
 					"pass it whenever it is clear which recording is meant. Without it the take is the marked " +
 					"one, else the one of that number in the newest recording that has one."},
 			"take": map[string]any{"type": "integer", "minimum": 1,
-				"description": `The take's number as the person sees it on its card ("Aufnahme 2" is 2), as given ` +
+				"description": `The take's number as the person sees it on its card ("Recording 2" is 2), as given ` +
 					"with the marked moment or under the song."},
 			"seconds": map[string]any{"type": "number",
 				"description": "The point in the take, in seconds from its start, from which it is recorded again; " +
@@ -494,7 +494,7 @@ func (t *turn) writeSong(a writeSongArgs) (string, error) {
 	}
 	t.changed()
 	if !first {
-		told = append(told, `The new text and style are on cards. They do NOT count yet: the person takes each over with "Übernehmen".`)
+		told = append(told, `The new text and style are on cards. They do NOT count yet: the person takes each over with "Use this".`)
 		return strings.Join(told, " "), nil
 	}
 	told = append(told, "Text and style are written and count.")
@@ -656,7 +656,7 @@ func (t *turn) changeLyrics(a changeArgs) (string, error) {
 		return "", err
 	}
 	if th.Song.LyricsID != "" {
-		return `The new text version is on a card. It does NOT count yet: the person takes it over with "Übernehmen". Nothing was recorded.`, nil
+		return `The new text version is on a card. It does NOT count yet: the person takes it over with "Use this". Nothing was recorded.`, nil
 	}
 	if err := t.c.store.UseLyrics(t.ctx, t.songID, lyrics.ID); err != nil {
 		return "", err
@@ -721,7 +721,7 @@ func (t *turn) changeStyle(a changeArgs) (string, error) {
 		return "", err
 	}
 	if th.Song.StyleID != "" {
-		return fmt.Sprintf(`The new style version is on a card (%s).%s It does NOT count yet: the person takes it over with "Übernehmen". Nothing was recorded.`, style.Summary, from), nil
+		return fmt.Sprintf(`The new style version is on a card (%s).%s It does NOT count yet: the person takes it over with "Use this". Nothing was recorded.`, style.Summary, from), nil
 	}
 	if err := t.c.store.UseStyle(t.ctx, t.songID, style.ID); err != nil {
 		return "", err
@@ -880,7 +880,7 @@ func (t *turn) makeCover(instruction string, withTitle bool) (string, error) {
 	t.changed()
 	counts := "It becomes the song's cover when it is done."
 	if th.Song.CoverID != "" {
-		counts = `It does NOT count yet: the person takes it over with "Übernehmen" once it is done.`
+		counts = `It does NOT count yet: the person takes it over with "Use this" once it is done.`
 	}
 	return fmt.Sprintf("A new cover is being made (%s %s); its card shows the progress, it takes about a minute. %s",
 		req.Summary, writing(req.Lettering), counts), nil
@@ -964,7 +964,7 @@ func (t *turn) changeCover(instruction string, number int) (string, error) {
 	t.changed()
 	counts := "It replaces the song's cover when it is done."
 	if base.ID != th.Song.CoverID {
-		counts = `It does NOT count yet: the person takes it over with "Übernehmen" once it is done.`
+		counts = `It does NOT count yet: the person takes it over with "Use this" once it is done.`
 	}
 	return fmt.Sprintf("The changed cover is being made (%s %s); its card shows the progress, it takes about a minute. %s",
 		req.Summary, writing(req.Lettering), counts), nil

@@ -114,18 +114,31 @@ export type Source = {
   url: string;
 };
 
-// How a named song, artist or genre sounds, looked up and written down. A saved one outlives its song.
+// A reference: how a named song, artist or genre sounds, and for a song its words once they were looked up.
+// References belong to all songs.
 export type Sheet = {
   id: string;
+  // The song it was first looked up for; empty once that song is gone.
   songId: string;
+  // "artist", "song" or "genre"; empty for one from before kinds were kept.
+  kind: string;
   // What was looked up, as the reader would say it.
   name: string;
-  // The sound in the reader's language.
+  // The sound for the reader; empty while only the words were looked up.
   summary: string;
-  // The same for the writing model, in English; shown only under "Details".
+  // The same for the writing model; shown only under "Details".
   traits: string;
+  // Whether the writing model knew it well enough to describe it. The sources are the pages it was read up on
+  // instead; none for one written from what the model knows.
+  known: boolean;
   sources: Source[];
+  // The words of a song that exists and the page they came from; empty while not looked up.
+  lyrics: string;
+  lyricsSource: string;
+  // Pinned to the start page.
   saved: boolean;
+  // How many songs have a style written from it.
+  songs: number;
   createdAt: string;
 };
 
@@ -380,9 +393,15 @@ export function changeArtist(artistId: string, text: string): Promise<Artist> {
   return request<Artist>("POST", `/api/artists/${artistId}/change`, { text });
 }
 
-// The style sheets kept for other songs.
+// The references pinned to the start page.
 export function savedSheets(signal?: AbortSignal): Promise<Sheet[]> {
-  return request<Sheet[]>("GET", "/api/sheets", undefined, signal);
+  return request<Sheet[]>("GET", "/api/sheets?pinned=1", undefined, signal);
+}
+
+// Reads a reference up on the web and rewrites it from what was found. 409 where there is no web search, 422 when
+// the web had nothing.
+export function readUpSheet(sheetId: string): Promise<Sheet> {
+  return request<Sheet>("POST", `/api/sheets/${sheetId}/readup`);
 }
 
 // What the Start offers to tap: sentences a song can begin from, written by the model.

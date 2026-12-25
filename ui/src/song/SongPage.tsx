@@ -41,7 +41,7 @@ function useWorkerStatus(active: boolean, thread: Thread | null) {
 
 export function SongPage({ songId }: { songId: string }) {
   const { thread, failed: loadFailed, reload } = useThread(songId);
-  // The request that did not go through, kept for "Nochmal versuchen".
+  // The request that did not go through, kept for "Try again".
   const [failed, setFailed] = useState<(() => Promise<unknown>) | null>(null);
   const [marks, setMarks] = useState<Mark[]>([]);
 

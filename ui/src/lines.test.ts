@@ -108,9 +108,9 @@ test("lines fall into blocks under their headings, in the interface's words", ()
   expect(
     bySection(LINES).map((g) => [g.name, g.lines.map((l) => l.index)]),
   ).toEqual([
-    ["Strophe 1", [1, 2]],
-    ["Refrain", [5, 6]],
-    ["Strophe 2", [9, 11]],
+    ["Verse 1", [1, 2]],
+    ["Chorus", [5, 6]],
+    ["Verse 2", [9, 11]],
   ]);
   // A chorus that comes back is a block of its own.
   expect(
@@ -120,7 +120,7 @@ test("lines fall into blocks under their headings, in the interface's words", ()
       line(5, { section: "Chorus" }),
       line(7, { section: "" }),
     ]).map((g) => g.name),
-  ).toEqual(["Refrain", "Strophe 1", "Refrain", ""]);
-  expect(sectionLabel("Verse 2: leise")).toBe("Strophe 2");
+  ).toEqual(["Chorus", "Verse 1", "Chorus", ""]);
+  expect(sectionLabel("verse 2: leise")).toBe("Verse 2");
   expect(sectionLabel("Jodel")).toBe("Jodel");
 });

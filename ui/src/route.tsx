@@ -36,7 +36,7 @@ export function artistPath(id: string): string {
   return `/artists/${encodeURIComponent(id)}`;
 }
 
-// The Start with the artist chosen in "von wem?".
+// The Start with the artist chosen under "Artist".
 export function startPath(artist: string): string {
   return artist ? `/?artist=${encodeURIComponent(artist)}` : "/";
 }

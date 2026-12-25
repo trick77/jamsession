@@ -11,15 +11,15 @@ import (
 // Prompt versions, recorded with every call so that results can later be compared by the prompt that made them.
 // Bump one whenever its prompt changes in substance.
 const (
-	PromptDraft  = "draft-2"
-	PromptLyrics = "lyrics-2"
+	PromptDraft  = "draft-3"
+	PromptLyrics = "lyrics-3"
 	PromptStyle  = "style-3"
-	PromptNames  = "names-2"
+	PromptNames  = "names-3"
 	PromptSheet  = "sheet-2"
 	PromptWords  = "words-1"
-	PromptCover  = "cover-1"
+	PromptCover  = "cover-2"
 	PromptLook   = "look-1"
-	PromptArtist = "artist-1"
+	PromptArtist = "artist-2"
 	PromptIdeas  = "ideas-1"
 )
 
@@ -194,10 +194,10 @@ Caption rules:
 - No section tags and no square brackets.
 
 "summary" is for the PERSON who makes the song, who has never opened a music
-program. German, one line, plain words, a few comma-separated observations such
-as "eher langsam, in Moll, warme Frauenstimme, gezupfte Gitarre". Never a number,
-never a key name, never BPM or any studio word; say "eher schnell", "in Dur",
-"rauer Gesang". Swiss spelling: "ss", never the sharp s. It must describe the
+program. English, whatever the song's language: one line, plain words, a few
+comma-separated observations such as "rather slow, in a minor key, warm female
+voice, plucked guitar". Never a number, never a key name, never BPM or any studio
+word; say "rather fast", "in a major key", "rough singing". It must describe the
 same sound as the caption.
 
 The VALUES fix what words cannot. Set one ONLY when the idea names it or the genre
@@ -210,11 +210,12 @@ settles it; otherwise 0 or "" and the music model decides:
 
 const exclusionRules = `EXCLUSIONS are things this song must never have. They bind everything you write:
 - In the caption and in the arrangement notes of the section tags they NEVER
-  appear as a negative. Rephrase each into the positive opposite ("kein Autotune"
-  becomes "natural dry vocal"; "keine Trap-Hi-Hats" becomes "acoustic drum kit")
-  and do not name the excluded thing at all.
-- An exclusion about words or subjects ("keine englischen Wörter") holds for the
-  sung lines.
+  appear as a negative. Rephrase each into the positive opposite ("no autotune"
+  becomes "natural dry vocal"; "no trap hi-hats" becomes "acoustic drum kit")
+  and do not name the excluded thing at all. They are given in the person's own
+  words, in whatever language those were.
+- An exclusion about words or subjects ("no English words") holds for the sung
+  lines.
 - "avoid" lists, in English and lowercase, the plain name of every excluded sound
   ("autotune", "trap hi-hats"). It is used to check your caption; it is never
   shown to the music model. Empty when there are no exclusions about sound.`
@@ -231,8 +232,8 @@ rules hold as ever: you describe what is heard and name nobody.`
 
 // artistRules is how an artist's profile is used wherever a song of theirs is written.
 const artistRules = `THE ARTIST the song goes under may be described: how their music usually sounds,
-how their lyrics speak, what has worked for them before. The profile is written in
-German for its owner; carry it over into what you write. Keep the song
+how their lyrics speak, what has worked for them before. The profile is written
+for its owner to read; carry it over into what you write. Keep the song
 recognisably theirs where nothing was asked otherwise. What the person asks for
 now outranks the profile, and a reference outranks the artist's usual sound.`
 
@@ -280,7 +281,7 @@ comes back VERBATIM, character for character, tags and arrangement notes include
   forces it (its rhyme partner, or the same line where a chorus repeats: a chorus
   stays word for word the same each time it returns).
 - No marked lines: find the smallest set of lines that satisfies the instruction.
-- An instruction about the whole text ("auf Englisch", "fröhlicher", "kürzer") may
+- An instruction about the whole text ("in English", "happier", "shorter") may
   touch every line; even then keep the structure, the story and the hook.
 Where the original is defensible, keep it. When you do rewrite a line, work in this
 order of priority:
@@ -313,10 +314,11 @@ and an instruction from a person with no music or studio experience. Do not ask 
 THE CURRENT STYLE MAY BE "(none)": the song has words and no sound yet. Then write
 its first style, one that fits the lyrics and follows the instruction.
 
-KEEP WHAT WAS NOT ASKED TO CHANGE. "langsamer" changes the tempo feel and nothing
+KEEP WHAT WAS NOT ASKED TO CHANGE. "slower" changes the tempo feel and nothing
 else: the genre, the voice and the instruments stay as they are, in the same words.
-Translate a plain wish into what is heard ("wärmer" may mean a softer voice and a
-rounder low end; "mehr Wumms" fuller drums and bass). A value that was set stays
+Translate a plain wish into what is heard ("warmer" may mean a softer voice and a
+rounder low end; "more punch" fuller drums and bass). The instruction comes in the
+person's language, whichever that is. A value that was set stays
 set unless the instruction is about it; a value the instruction now settles is set.
 Remove whatever in the old caption contradicts the change. Never touch the lyrics.
 
@@ -326,7 +328,7 @@ production now come from the reference, not from the current style. Of the curre
 style keep the values the reference does not settle, and whatever the instruction
 says to keep.
 
-HOW THE ARTIST USUALLY SOUNDS may be given, in German. Without a reference, a
+HOW THE ARTIST USUALLY SOUNDS may be given. Without a reference, a
 change stays within it unless the instruction leads away from it.
 
 ` + captionRules + `
@@ -354,7 +356,7 @@ const nameCraft = `NAMING RULES
 
 const namesSystem = `You suggest names for a song, for a person with no music experience who will pick one
 by tapping it. You are given the lyrics, how the song sounds, what to name, and
-sometimes an instruction ("kürzer", "auf Englisch").
+sometimes an instruction ("shorter", "in English").
 
 What to name:
 - "title": the song's title, 1 to 5 words.
@@ -653,7 +655,7 @@ goes beside the writing, never over it: say where, and that the writing stays (a
 full moon in the upper right corner, beside the lettering, which stays exactly as
 it is). Never write "clear of the lettering": the image model then clears the
 lettering away. New lettering is given in double quotes,
-letter for letter: replace the lettering with "Neuer Titel", same place and
+letter for letter: replace the lettering with "New Title", same place and
 letterform.
 The writing stays as it is unless the wish is about it. A wish that is not about
 the writing never touches it, not even when the title has changed since or the
@@ -667,9 +669,9 @@ right words in double quotes, letter for letter, even though they are the words 
 should spell already: redo the lettering so that it reads "Komm heim", same place
 and letterform.
 
-"summary" is for the person: ONE German sentence, plain words, saying what the
-picture shows (after the change, when it is one): "Ein rotes Velo lehnt an einer
-Hauswand im Abendlicht." No design words. Swiss spelling: "ss", never the sharp s.
+"summary" is for the person: ONE English sentence, plain words, saying what the
+picture shows (after the change, when it is one): "A red bicycle leans against a
+house wall in the evening light." No design words.
 
 "prompt" is for the image model: English, apart from the quoted lettering.
 
@@ -752,7 +754,7 @@ The profile has five parts:
 - "look": what their covers look like: how they are made, colours, motifs.
 - "voice": how their lyrics speak: who speaks to whom, the tone, the subjects.
 - "proven": what has worked for them before, as short notes, one per line
-  ("Refrain mit Chor", "langsame Strophen").
+  ("chorus with a choir", "slow verses").
 
 CHANGE ONLY WHAT THE OWNER TALKS ABOUT. Answer with the parts that change and LEAVE
 OUT every other key: a part you leave out stays word for word as it is. Inside a
@@ -761,8 +763,9 @@ in; do not rewrite the part from scratch. "name" only when the owner renames the
 act. A part the owner wants gone becomes "". An empty part the owner now describes
 is written new.
 
-HOW TO WRITE. German, for the owner to read: plain words, Swiss spelling ("ss",
-never the sharp s). No studio words, no numbers, no key names. Never the name of a
+HOW TO WRITE. English, for the owner to read, whatever language the owner writes
+in: plain words. A part you change is English as a whole, also where it stood in
+another language before. No studio words, no numbers, no key names. Never the name of a
 real artist or band, not even as a comparison: say what is meant by it instead.
 "sound", "look" and "voice" are two or three sentences at most. "proven" is at
 most six short notes.
