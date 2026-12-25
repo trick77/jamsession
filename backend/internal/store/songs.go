@@ -186,11 +186,16 @@ func (s *Store) Style(ctx context.Context, id string) (Style, error) {
 	return one(ctx, s.db, scanStyle, `SELECT `+styleColumns+` FROM styles WHERE id = ?`, id)
 }
 
-// use makes the row id of table the song's current one in column; ErrNotFound when it is not the song's.
-func (s *Store) use(ctx context.Context, songID, column, table, id string) error {
-	res, err := s.db.ExecContext(ctx,
-		`UPDATE songs SET `+column+` = ?, updated_at = ? WHERE id = ? AND EXISTS (SELECT 1 FROM `+table+` WHERE id = ? AND song_id = ?)`,
-		id, s.stamp().UnixMilli(), songID, id, songID)
+// Statements that make a version the song's current one, only when it is the song's.
+const (
+	useLyrics = `UPDATE songs SET lyrics_id = ?, updated_at = ? WHERE id = ? AND EXISTS (SELECT 1 FROM lyrics WHERE id = ? AND song_id = ?)`
+	useStyle  = `UPDATE songs SET style_id = ?, updated_at = ? WHERE id = ? AND EXISTS (SELECT 1 FROM styles WHERE id = ? AND song_id = ?)`
+	useTake   = `UPDATE songs SET take_id = ?, updated_at = ? WHERE id = ? AND EXISTS (SELECT 1 FROM takes WHERE id = ? AND song_id = ?)`
+)
+
+// use runs one of the statements above; ErrNotFound when the row is not the song's.
+func (s *Store) use(ctx context.Context, query, songID, id string) error {
+	res, err := s.db.ExecContext(ctx, query, id, s.stamp().UnixMilli(), songID, id, songID)
 	if err != nil {
 		return err
 	}
@@ -199,17 +204,17 @@ func (s *Store) use(ctx context.Context, songID, column, table, id string) error
 
 // UseLyrics makes a lyrics version the song's current one.
 func (s *Store) UseLyrics(ctx context.Context, songID, lyricsID string) error {
-	return s.use(ctx, songID, "lyrics_id", "lyrics", lyricsID)
+	return s.use(ctx, useLyrics, songID, lyricsID)
 }
 
 // UseStyle makes a style version the song's current one.
 func (s *Store) UseStyle(ctx context.Context, songID, styleID string) error {
-	return s.use(ctx, songID, "style_id", "styles", styleID)
+	return s.use(ctx, useStyle, songID, styleID)
 }
 
 // UseTake makes a take the song's current one.
 func (s *Store) UseTake(ctx context.Context, songID, takeID string) error {
-	return s.use(ctx, songID, "take_id", "takes", takeID)
+	return s.use(ctx, useTake, songID, takeID)
 }
 
 func scanExclusion(rows *sql.Rows) (Exclusion, error) {

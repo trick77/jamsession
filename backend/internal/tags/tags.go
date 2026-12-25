@@ -163,7 +163,8 @@ func build(t Tags) (head, cover []byte, err error) {
 
 	head = make([]byte, 0, headerSize+frames.Len())
 	head = append(head, 'I', 'D', '3', 3, 0, 0)
-	head = append(head, byte(size>>21)&0x7f, byte(size>>14)&0x7f, byte(size>>7)&0x7f, byte(size)&0x7f)
+	// Four 7-bit groups; size is at most maxTagSize, so nothing is lost.
+	head = append(head, byte(size>>21&0x7f), byte(size>>14&0x7f), byte(size>>7&0x7f), byte(size&0x7f)) // #nosec G115 -- masked to 7 bits
 	head = append(head, frames.Bytes()...)
 	return head, cover, nil
 }
@@ -179,7 +180,7 @@ func putFrame(b *bytes.Buffer, id string, extra int, parts ...[]byte) {
 	copy(hdr[:4], id)
 	// A size beyond 32 bits cannot be reached: the tag limit, checked by the caller, is far below it. Clamping
 	// keeps the conversion honest until that check rejects the tag.
-	binary.BigEndian.PutUint32(hdr[4:8], uint32(min(size, 1<<32-1)))
+	binary.BigEndian.PutUint32(hdr[4:8], uint32(min(size, 1<<32-1))) // #nosec G115 -- clamped on the line
 	b.Write(hdr[:])
 	for _, p := range parts {
 		b.Write(p)
@@ -192,7 +193,7 @@ func utf16LE(s string, terminate bool) []byte {
 	b := make([]byte, 0, 2+2*len(units)+2)
 	b = append(b, 0xff, 0xfe)
 	for _, u := range units {
-		b = append(b, byte(u), byte(u>>8))
+		b = append(b, byte(u&0xff), byte(u>>8)) // #nosec G115 -- the low and the high byte of a 16-bit unit
 	}
 	if terminate {
 		b = append(b, 0, 0)

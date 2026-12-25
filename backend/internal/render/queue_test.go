@@ -65,14 +65,14 @@ func newFakeWorker() *fakeWorker {
 	}
 }
 
-func (w *fakeWorker) Info(ctx context.Context) (workerapi.Info, error) {
+func (w *fakeWorker) Info(context.Context) (workerapi.Info, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.infoCalls++
 	return w.info, w.infoErr
 }
 
-func (w *fakeWorker) Record(ctx context.Context, req workerapi.RecordRequest) ([]workerapi.Take, error) {
+func (w *fakeWorker) Record(_ context.Context, req workerapi.RecordRequest) ([]workerapi.Take, error) {
 	w.mu.Lock()
 	gate := w.gate
 	w.mu.Unlock()
@@ -98,7 +98,7 @@ func (w *fakeWorker) Record(ctx context.Context, req workerapi.RecordRequest) ([
 	return out, nil
 }
 
-func (w *fakeWorker) Take(ctx context.Context, id string) (workerapi.Take, error) {
+func (w *fakeWorker) Take(_ context.Context, id string) (workerapi.Take, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.polls[id]++
@@ -112,7 +112,7 @@ func (w *fakeWorker) Take(ctx context.Context, id string) (workerapi.Take, error
 	return t, nil
 }
 
-func (w *fakeWorker) Stop(ctx context.Context, id string) (workerapi.Take, error) {
+func (w *fakeWorker) Stop(_ context.Context, id string) (workerapi.Take, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.stops = append(w.stops, id)
@@ -122,7 +122,7 @@ func (w *fakeWorker) Stop(ctx context.Context, id string) (workerapi.Take, error
 	return t, nil
 }
 
-func (w *fakeWorker) Audio(ctx context.Context, id string, dst io.Writer) error {
+func (w *fakeWorker) Audio(_ context.Context, id string, dst io.Writer) error {
 	w.mu.Lock()
 	var err error
 	if errs := w.audioErrs[id]; len(errs) > 0 {
