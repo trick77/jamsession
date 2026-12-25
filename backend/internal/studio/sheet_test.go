@@ -28,7 +28,8 @@ func sheetAnswer(t *testing.T, over map[string]any) string {
 		"kind":    "song",
 		"name":    "Nachtzug nach Chur von den Gleisarbeitern",
 		"names":   []string{"Die Gleisarbeiter", "Nachtzug nach Chur"},
-		"summary": "Ein langsames Lied mit  warmer Männerstimme.\nEs klingt nach großer Weite.",
+		"known":   true,
+		"summary": "A slow song with a  warm male voice.\nIt sounds wide open.",
 		"traits":  goodTraits,
 		"sources": []string{},
 	}
@@ -56,8 +57,11 @@ func TestStyleSheet(t *testing.T) {
 	if sh.Name != "Nachtzug nach Chur von den Gleisarbeitern" {
 		t.Errorf("name %q", sh.Name)
 	}
-	if want := "Ein langsames Lied mit warmer Männerstimme. Es klingt nach grosser Weite."; sh.Summary != want {
+	if want := "A slow song with a warm male voice. It sounds wide open."; sh.Summary != want {
 		t.Errorf("summary %q, want %q", sh.Summary, want)
+	}
+	if sh.Kind != store.SheetSong || !sh.Known {
+		t.Errorf("kind %q, known %v, want a song the model knows", sh.Kind, sh.Known)
 	}
 	if sh.Traits != goodTraits {
 		t.Errorf("traits %q", sh.Traits)
@@ -136,6 +140,32 @@ func TestStyleSheet_withoutPages(t *testing.T) {
 	}
 	if user := llm.lastUser(0); !strings.Contains(user, "Pages: none.") || strings.Contains(user, "<page>") {
 		t.Errorf("request:\n%s", user)
+	}
+}
+
+// What the sheet describes and how well the model knows it is the model's to say; a model that does not say how
+// well counts as guessing, and a kind there is none of is no kind.
+func TestStyleSheet_kindAndKnown(t *testing.T) {
+	for name, tc := range map[string]struct {
+		over      map[string]any
+		wantKind  string
+		wantKnown bool
+	}{
+		"a song it does not know, described as its artist": {map[string]any{"kind": " Artist ", "name": "Die Gleisarbeiter"}, store.SheetArtist, true},
+		"a guess":           {map[string]any{"kind": "genre", "names": []string{}, "known": false}, store.SheetGenre, false},
+		"known left out":    {map[string]any{"known": nil}, store.SheetSong, false},
+		"a kind of its own": {map[string]any{"kind": "album"}, "", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, _, _ := newStudio(sheetAnswer(t, tc.over))
+			sh, err := s.StyleSheet(t.Context(), SheetRequest{Query: "Nachtzug nach Chur"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if sh.Kind != tc.wantKind || sh.Known != tc.wantKnown {
+				t.Errorf("kind %q, known %v, want %q, %v", sh.Kind, sh.Known, tc.wantKind, tc.wantKnown)
+			}
+		})
 	}
 }
 

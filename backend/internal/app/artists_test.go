@@ -237,9 +237,12 @@ func TestSheets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Not saved, not listed.
-	if got := decode[[]store.Sheet](t, r.do(http.MethodGet, "/api/sheets", nil)); len(got) != 0 {
-		t.Fatalf("sheets %+v, want none saved", got)
+	// Every reference is listed; the pinned ones on their own.
+	if got := decode[[]store.Sheet](t, r.do(http.MethodGet, "/api/sheets", nil)); len(got) != 2 || got[0].ID != loose.ID {
+		t.Fatalf("sheets %+v, want both, the one used last first", got)
+	}
+	if got := decode[[]store.Sheet](t, r.do(http.MethodGet, "/api/sheets?pinned=1", nil)); len(got) != 0 {
+		t.Fatalf("sheets %+v, want none pinned", got)
 	}
 
 	path := "/api/sheets/" + sheet.ID + "/save"
@@ -247,7 +250,7 @@ func TestSheets(t *testing.T) {
 	if w.Code != http.StatusNoContent || w.Body.Len() != 0 {
 		t.Fatalf("status %d body %q, want a bare 204", w.Code, w.Body.String())
 	}
-	got := decode[[]store.Sheet](t, r.do(http.MethodGet, "/api/sheets", nil))
+	got := decode[[]store.Sheet](t, r.do(http.MethodGet, "/api/sheets?pinned=1", nil))
 	if len(got) != 1 || got[0].ID != sheet.ID || !got[0].Saved || got[0].Name != "Nachtzug nach Chur" ||
 		len(got[0].Sources) != 1 || got[0].Sources[0].URL != "https://example.org/nachtzug" {
 		t.Fatalf("sheets %+v, want the saved one", got)
@@ -259,13 +262,13 @@ func TestSheets(t *testing.T) {
 
 	// A sheet of no song has no page to tell.
 	r.want(r.do(http.MethodPost, "/api/sheets/"+loose.ID+"/save", api.Save{Saved: true}), http.StatusNoContent)
-	if got := decode[[]store.Sheet](t, r.do(http.MethodGet, "/api/sheets", nil)); len(got) != 2 {
+	if got := decode[[]store.Sheet](t, r.do(http.MethodGet, "/api/sheets?pinned=1", nil)); len(got) != 2 {
 		t.Fatalf("%d sheets, want both saved", len(got))
 	}
 
 	// Let go again.
 	r.want(r.do(http.MethodPost, path, api.Save{}), http.StatusNoContent)
-	got = decode[[]store.Sheet](t, r.do(http.MethodGet, "/api/sheets", nil))
+	got = decode[[]store.Sheet](t, r.do(http.MethodGet, "/api/sheets?pinned=1", nil))
 	if len(got) != 1 || got[0].ID != loose.ID {
 		t.Fatalf("sheets %+v, want only the one still saved", got)
 	}
@@ -293,7 +296,7 @@ func TestSheets(t *testing.T) {
 	// A saved sheet outlives the song it was looked up for, and can still be let go.
 	r.want(r.do(http.MethodPost, path, api.Save{Saved: true}), http.StatusNoContent)
 	r.want(r.do(http.MethodDelete, "/api/songs/"+s.ID, nil), http.StatusNoContent)
-	if got := decode[[]store.Sheet](t, r.do(http.MethodGet, "/api/sheets", nil)); len(got) != 2 {
+	if got := decode[[]store.Sheet](t, r.do(http.MethodGet, "/api/sheets?pinned=1", nil)); len(got) != 2 {
 		t.Fatalf("%d sheets after their song went, want 2", len(got))
 	}
 	r.want(r.do(http.MethodPost, path, api.Save{}), http.StatusNoContent)

@@ -83,15 +83,10 @@ func (s *Store) Songs(ctx context.Context) ([]Song, error) {
 	return collect(ctx, s.db, scanSong, `SELECT `+songColumns+songFrom+` ORDER BY s.updated_at DESC, s.id`)
 }
 
-// DeleteSong removes a song with its thread, versions, takes, covers and the style sheets nobody saved. The caller
-// removes the audio and cover files.
+// DeleteSong removes a song with its thread, versions, takes and covers. The references it looked up stay: they
+// belong to every song. The caller removes the audio and cover files.
 func (s *Store) DeleteSong(ctx context.Context, id string) error {
 	return s.tx(ctx, func(tx *sql.Tx) error {
-		// The foreign key only lets go of sheets (a saved one outlives its song), so those not saved go here, before
-		// the song's id is gone from them.
-		if _, err := tx.ExecContext(ctx, `DELETE FROM sheets WHERE song_id = ? AND saved = 0`, id); err != nil {
-			return err
-		}
 		res, err := tx.ExecContext(ctx, `DELETE FROM songs WHERE id = ?`, id)
 		if err != nil {
 			return err

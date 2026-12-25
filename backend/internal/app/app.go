@@ -59,8 +59,17 @@ type Store interface {
 	Artist(ctx context.Context, id string) (store.Artist, error)
 	ArtistPage(ctx context.Context, id string) (store.ArtistPage, error)
 	Sheet(ctx context.Context, id string) (store.Sheet, error)
+	Sheets(ctx context.Context) ([]store.Sheet, error)
 	SavedSheets(ctx context.Context) ([]store.Sheet, error)
 	SaveSheet(ctx context.Context, id string, saved bool) error
+	DeleteSheet(ctx context.Context, id string) error
+}
+
+// References reads a reference up on the web; *chat.Chat is one.
+type References interface {
+	// ReadUp answers when the reference is written again from the pages a search found. api.ErrNoSearch and
+	// api.ErrNothingFound leave it as it was.
+	ReadUp(ctx context.Context, sheetID string) (store.Sheet, error)
 }
 
 // Events is the change notifier and the way to listen to one song; *events.Hub has it.
@@ -84,8 +93,10 @@ type App struct {
 	// Artists rewrites profiles; nil where no writing model is set up: a change is then refused.
 	Artists api.Artists
 	// Ideas suggests what a new song could be about, for the start page.
-	Ideas  api.Ideas
-	Events Events
+	Ideas api.Ideas
+	// References reads references up; nil where there is no conversation to do it: reading up is then refused.
+	References References
+	Events     Events
 	// DataDir is the directory the stored file names (audio, covers) are relative to.
 	DataDir string
 	// Tag writes the tag of a downloaded take.
@@ -115,6 +126,8 @@ func (a *App) Handler(static http.Handler) http.Handler {
 	mux.HandleFunc("POST /api/artists/{id}/change", a.changeArtist)
 	mux.HandleFunc("GET /api/sheets", a.sheets)
 	mux.HandleFunc("POST /api/sheets/{id}/save", a.saveSheet)
+	mux.HandleFunc("POST /api/sheets/{id}/readup", a.readUpSheet)
+	mux.HandleFunc("DELETE /api/sheets/{id}", a.deleteSheet)
 	mux.HandleFunc("GET /api/status", a.status)
 	mux.HandleFunc("GET /api/ideas", a.ideas)
 	// An unknown API path, or a known one with another method, is JSON too, never the UI's shell.

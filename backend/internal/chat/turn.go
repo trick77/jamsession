@@ -41,11 +41,15 @@ type turn struct {
 	painted  bool
 }
 
+// keptShown is how many references the model is shown by name: those used last. The others are still found when
+// the person names them.
+const keptShown = 30
+
 // around is what the model is shown beside the thread: the song's artist, where their profile says anything, and
-// the style sheets the user kept.
+// the references that are kept, those used last first.
 type around struct {
 	artist store.Artist
-	saved  []store.Sheet
+	kept   []store.Sheet
 }
 
 // around reads what stands beside the thread.
@@ -54,11 +58,26 @@ func (t *turn) around(th store.Thread) (around, error) {
 	if err != nil {
 		return around{}, err
 	}
-	saved, err := t.c.store.SavedSheets(t.ctx)
+	kept, err := t.kept()
 	if err != nil {
 		return around{}, err
 	}
-	return around{artist: artist, saved: saved}, nil
+	return around{artist: artist, kept: kept}, nil
+}
+
+// kept lists the references a sound can be written from, those used last first, at most keptShown.
+func (t *turn) kept() ([]store.Sheet, error) {
+	all, err := t.c.store.Sheets(t.ctx)
+	if err != nil {
+		return nil, err
+	}
+	var kept []store.Sheet
+	for _, sh := range all {
+		if sh.Traits != "" && len(kept) < keptShown {
+			kept = append(kept, sh)
+		}
+	}
+	return kept, nil
 }
 
 // artist is the artist the song goes under; the zero artist for a song without one.

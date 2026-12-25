@@ -30,7 +30,12 @@ type Store interface {
 	Albums(ctx context.Context, artistID string) ([]store.Album, error)
 	SetAlbum(ctx context.Context, songID, title string) error
 	AddSheet(ctx context.Context, sh store.Sheet) (store.Sheet, error)
-	SavedSheets(ctx context.Context) ([]store.Sheet, error)
+	Sheet(ctx context.Context, id string) (store.Sheet, error)
+	Sheets(ctx context.Context) ([]store.Sheet, error)
+	FindSheet(ctx context.Context, key string) (store.Sheet, bool, error)
+	AddSheetAlias(ctx context.Context, id, key string) error
+	UseSheet(ctx context.Context, id string) error
+	RewriteSheet(ctx context.Context, sh store.Sheet) error
 	Thread(ctx context.Context, songID string) (store.Thread, error)
 	AddItem(ctx context.Context, it store.Item) (store.Item, error)
 	AddLyrics(ctx context.Context, songID, body, language string) (store.Lyrics, error)
@@ -69,8 +74,8 @@ type Config struct {
 	// Painter makes the covers; nil where there is no image service. The conversation then says that covers are
 	// not to be had and goes on.
 	Painter api.Painter
-	// Searcher is the web search behind "in the style of"; nil where there is none. A style sheet is then written
-	// from what the writing model knows.
+	// Searcher is the web search a reference is read up with when the person asks for it; nil where there is
+	// none. A reference is first written from what the writing model knows, with or without it.
 	Searcher api.Searcher
 	// LLM holds the conversation with the model of the registry id Model.
 	LLM   LLM

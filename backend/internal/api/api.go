@@ -20,8 +20,11 @@
 //	GET    /api/artists                    → []store.Artist
 //	GET    /api/artists/{id}               → store.ArtistPage
 //	POST   /api/artists/{id}/change        ArtistChange → store.Artist; answers when the profile is rewritten
-//	GET    /api/sheets                     → []store.Sheet, the saved ones
-//	POST   /api/sheets/{id}/save           Save → 204
+//	GET    /api/sheets                     → []store.Sheet, every reference; ?pinned=1 for the pinned ones
+//	POST   /api/sheets/{id}/save           Save → 204; pins it to the start page or takes that back
+//	POST   /api/sheets/{id}/readup         → store.Sheet; answers when it is read up on the web and written
+//	                                       again; 409 without a web search, 422 when the search found nothing
+//	DELETE /api/sheets/{id}                → 204
 //	GET    /api/status                     → Status
 //
 // An error is {"error": "..."} with a status of 400 and above; the text is for the log, the UI shows its own.
@@ -102,7 +105,15 @@ type ArtistChange struct {
 	Text string `json:"text"`
 }
 
-// Save keeps a style sheet for other songs, or lets it go again.
+// What reading a reference up on the web is turned down with.
+var (
+	// ErrNoSearch says there is no web search here.
+	ErrNoSearch = errors.New("no web search")
+	// ErrNothingFound says the web search found no page, or did not work.
+	ErrNothingFound = errors.New("the web search found nothing")
+)
+
+// Save pins a reference to the start page, or takes that back.
 type Save struct {
 	Saved bool `json:"saved"`
 }

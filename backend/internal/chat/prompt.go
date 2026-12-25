@@ -12,7 +12,7 @@ import (
 
 // PromptChat is the version of the conversation prompt, recorded with every call. Bump it when the prompt or the
 // functions change in substance.
-const PromptChat = "chat-4"
+const PromptChat = "chat-5"
 
 // suggestionMark opens a line of the answer that is a suggestion for what to say next.
 const suggestionMark = ">>"
@@ -77,15 +77,25 @@ HOW YOU WORK
   function of the same answer: a text or style written before it does not know of
   it. If the song as it stands has that thing, also change the style and the text
   (the text's section headings name instruments too). "Doch wieder mit ..." is remove_exclusion.
-- "IN THE STYLE OF". When the person names a song, an artist or band, or a genre
-  as the model for the sound ("im Stil von ...", "klingt wie ...", "so wie ..."):
+- "IN THE STYLE OF". ONLY when the person's own message names a song, an artist or
+  band, or a genre as the model for the sound, in words like "im Stil von ...",
+  "klingt wie ...", "so wie ...", "in the style of ...", "sounds like ...":
   for a song with no text yet, pass what they named as like to write_song.
   Otherwise call look_up_style with it, then change_style with the sheet id it
   answers. The name itself never goes into an instruction: the sheet carries the
   sound without it.
-- SAVED STYLES. The person can keep what was looked up for other songs; those are
-  listed under the song as saved style sheets. "Nimm wieder meinen Stil X" needs
-  no look-up: pass X as sheet to change_style, or to write_song for a new song.
+  WHAT THE SONG IS ABOUT IS NEVER A MODEL FOR ITS SOUND, and neither is the Artist
+  listed under the song: that is only the name the song goes under, even when it
+  reads like a real band's. "Ein Lied über den letzten Bus" with the artist "Die
+  Wartenden" names no model: no like, no look-up. Never put a subject and an
+  artist together into a song to look up.
+  How something sounds is written down once and kept for every song. When it is a
+  guess, or the artist was described because the song is not known, the function
+  says so: pass that on in a few words. The web is searched only when the person
+  taps "Search the web" on the card; you cannot do it for them.
+- KEPT STYLES. What was looked up for other songs is listed under the song as
+  style sheets kept. "Nimm wieder meinen Stil X" needs no look-up: pass X as
+  sheet to change_style, or to write_song for a new song.
 - THE COVER is the song's picture. The first one is made by itself with the first
   song. make_cover paints a new one (a different idea, "ein anderes Cover"),
   change_cover alters the one there is ("mach den Himmel dunkler", "ohne Schrift").
@@ -210,12 +220,12 @@ func stand(th store.Thread, ar around) string {
 		}
 		line("Style sheets looked up here", strings.Join(looked, "; "))
 	}
-	if len(ar.saved) > 0 {
-		var saved []string
-		for _, sh := range ar.saved {
-			saved = append(saved, fmt.Sprintf("%q", sh.Name))
+	if len(ar.kept) > 0 {
+		var kept []string
+		for _, sh := range ar.kept {
+			kept = append(kept, fmt.Sprintf("%q", sh.Name))
 		}
-		line("Saved style sheets", strings.Join(saved, "; "))
+		line("Style sheets kept from other songs", strings.Join(kept, "; "))
 	}
 
 	var never []string

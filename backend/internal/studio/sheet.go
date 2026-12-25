@@ -26,28 +26,28 @@ const (
 	traitsMax = 1200
 )
 
-// Sheet kinds: what a style sheet was looked up for.
-const (
-	kindSong   = "song"
-	kindArtist = "artist"
-	kindGenre  = "genre"
-)
-
 // SheetRequest asks for a style sheet.
 type SheetRequest struct {
 	// SongID is the song the call is recorded under.
 	SongID string
 	// Query is what was named: a song, an artist or a genre.
 	Query string
-	// Results are the pages a web search found; none when the web could not be asked.
+	// Results are the pages a web search found; none to have the sheet written from what the model knows.
 	Results []api.SearchResult
 }
 
 // Sheet is how a named song, artist or genre sounds. It is a store.Sheet before it is stored.
 type Sheet struct {
-	// Name is what was looked up, as the reader would say it.
+	// Kind is what the sheet describes: store.SheetSong, SheetArtist or SheetGenre, or empty when the model did
+	// not say. It need not be what was asked for: a song the model does not know by an artist it does is described
+	// as the artist.
+	Kind string
+	// Name is what the sheet describes, as the reader would say it.
 	Name string
-	// Summary is the sound for the reader: German, without studio words.
+	// Known says the model could describe the very thing that was named, and did not guess from its name. A model
+	// that does not say counts as guessing.
+	Known bool
+	// Summary is the sound for the reader, without studio words.
 	Summary string
 	// Traits is the sound for the writing model: English, and without any artist, band, song or album name.
 	Traits string
@@ -55,9 +55,9 @@ type Sheet struct {
 	Sources []store.Source
 }
 
-// StyleSheet writes down how what the query names sounds, from the pages given and, where they say nothing, from
-// what the model knows. The traits never carry a name: they end up in front of the music model, which must not be
-// given one.
+// StyleSheet writes down how what the query names sounds: from what the model knows, or from the pages given and,
+// where they say nothing, from what it knows. The traits never carry a name: they end up in front of the music
+// model, which must not be given one.
 func (s *Studio) StyleSheet(ctx context.Context, req SheetRequest) (Sheet, error) {
 	query := oneLine(req.Query)
 	if query == "" {
@@ -70,6 +70,7 @@ func (s *Studio) StyleSheet(ctx context.Context, req SheetRequest) (Sheet, error
 			Kind    string   `json:"kind"`
 			Name    string   `json:"name"`
 			Names   []string `json:"names"`
+			Known   *bool    `json:"known"`
 			Summary text     `json:"summary"`
 			Traits  text     `json:"traits"`
 			Sources []string `json:"sources"`
@@ -81,7 +82,7 @@ func (s *Studio) StyleSheet(ctx context.Context, req SheetRequest) (Sheet, error
 		if name == "" {
 			name = query
 		}
-		summary := swiss(oneLine(stripPictographs(string(a.Summary))))
+		summary := oneLine(stripPictographs(string(a.Summary)))
 		if summary == "" {
 			return errors.New("the summary is missing")
 		}
@@ -97,8 +98,14 @@ func (s *Studio) StyleSheet(ctx context.Context, req SheetRequest) (Sheet, error
 		if utf8.RuneCountInString(traits) < traitsMin {
 			return errors.New("the traits are missing or say too little")
 		}
+		kind := strings.ToLower(strings.TrimSpace(a.Kind))
+		if kind != store.SheetSong && kind != store.SheetArtist && kind != store.SheetGenre {
+			kind = ""
+		}
 		out = Sheet{
+			Kind:    kind,
 			Name:    name,
+			Known:   a.Known != nil && *a.Known,
 			Summary: summary,
 			Traits:  shorten(traits, traitsMax),
 			Sources: usedSources(a.Sources, results),
@@ -183,7 +190,7 @@ func sheetNames(kind, query, name string, listed []string) [][]string {
 	for _, n := range listed {
 		add(wordsOf(n))
 	}
-	if strings.EqualFold(strings.TrimSpace(kind), kindGenre) {
+	if strings.EqualFold(strings.TrimSpace(kind), store.SheetGenre) {
 		return out
 	}
 	add(wordsOf(query))
