@@ -601,7 +601,8 @@ func (t *turn) lookUpStyle(query string, song bool) (string, error) {
 }
 
 // resolveSheet finds the style sheet the model means: one of this thread by its id or its name, else a saved one
-// by its name, whole or in part. The newest of several wins.
+// by its name. Only the whole name counts: "Queen" must not find "Queens of the Stone Age", it is looked up
+// instead. The newest of several wins.
 func (t *turn) resolveSheet(th store.Thread, ref string) (store.Sheet, bool, error) {
 	saved, err := t.c.store.SavedSheets(t.ctx)
 	if err != nil {
@@ -614,7 +615,6 @@ func (t *turn) resolveSheet(th store.Thread, ref string) (store.Sheet, bool, err
 	for _, match := range []func(store.Sheet) bool{
 		func(sh store.Sheet) bool { return sh.ID == ref },
 		func(sh store.Sheet) bool { return sameText(sh.Name, ref) },
-		func(sh store.Sheet) bool { return strings.Contains(strings.ToLower(sh.Name), strings.ToLower(ref)) },
 	} {
 		if i := slices.IndexFunc(sheets, match); i >= 0 {
 			return sheets[i], true, nil
