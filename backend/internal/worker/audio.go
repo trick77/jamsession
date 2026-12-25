@@ -158,44 +158,11 @@ func (s *Server) encode(id, path string) error {
 	defer cancel()
 	s.prune()
 
-	src, err := os.CreateTemp(s.cfg.TmpDir, id+"-*"+flacSuffix)
+	src, err := s.songFile(ctx, id)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = os.Remove(src.Name()) }() // #nosec G703 -- the temp file made above
-	body, err := s.music.flac(ctx, id)
-	if err != nil {
-		_ = src.Close()
-		var up *upstreamError
-		if errors.As(err, &up) && up.status == http.StatusBadRequest {
-			return errNoAudio // the service's answer for a song with no audio yet
-		}
-		return err
-	}
-	// Read and written apart, so the two failures stay apart: a full disk here is the worker's own (500), a
-	// download that broke off is the service's (502). Neither is "not there right now" (503), which the app
-	// would wait out for ever.
-	var werr error
-	buf := make([]byte, 256<<10)
-	for werr == nil && err == nil {
-		var n int
-		n, err = body.Read(buf)
-		if n > 0 {
-			_, werr = src.Write(buf[:n])
-		}
-	}
-	_ = body.Close()
-	if cerr := src.Close(); werr == nil {
-		werr = cerr
-	}
-	switch {
-	case ctx.Err() != nil:
-		return ctx.Err()
-	case werr != nil:
-		return fmt.Errorf("keep the take's audio: %w", werr)
-	case !errors.Is(err, io.EOF):
-		return &upstreamError{status: http.StatusBadGateway, msg: "the download broke off"}
-	}
+	defer func() { _ = os.Remove(src) }() // #nosec G703 -- the temp file made above
 
 	dst, err := os.CreateTemp(s.cfg.TmpDir, id+"-*"+partSuffix)
 	if err != nil {
@@ -205,7 +172,7 @@ func (s *Server) encode(id, path string) error {
 	// Gone already after the rename.
 	defer func() { _ = os.Remove(dst.Name()) }() // #nosec G703 -- the temp file made above
 	started := time.Now()
-	if err := s.cfg.Encode(ctx, src.Name(), dst.Name()); err != nil {
+	if err := s.cfg.Encode(ctx, src, dst.Name()); err != nil {
 		return fmt.Errorf("encode %s: %w", id, err)
 	}
 	if st, err := os.Stat(dst.Name()); err != nil || st.Size() == 0 { // #nosec G703 -- the temp file made above
@@ -216,6 +183,59 @@ func (s *Server) encode(id, path string) error {
 	}
 	s.log.Info("take encoded", "id", id, "took", time.Since(started).Round(time.Millisecond))
 	return nil
+}
+
+// songFile keeps id's whole song as a FLAC in TmpDir. The caller removes the file.
+func (s *Server) songFile(ctx context.Context, id string) (string, error) {
+	path, err := s.download(ctx, flacPath(id), id+"-*"+flacSuffix)
+	var up *upstreamError
+	if errors.As(err, &up) && up.status == http.StatusBadRequest {
+		return "", errNoAudio // the service's answer for a song with no audio yet
+	}
+	return path, err
+}
+
+// download keeps one of the service's audio files in a new file in TmpDir, named after pattern. The caller removes
+// the file; after a failure there is none.
+func (s *Server) download(ctx context.Context, from, pattern string) (string, error) {
+	dst, err := os.CreateTemp(s.cfg.TmpDir, pattern)
+	if err != nil {
+		return "", err
+	}
+	body, err := s.music.file(ctx, from)
+	if err != nil {
+		_ = dst.Close()
+		_ = os.Remove(dst.Name()) // #nosec G703 -- the temp file made above
+		return "", err
+	}
+	// Read and written apart, so the two failures stay apart: a full disk here is the worker's own (500), a
+	// download that broke off is the service's (502). Neither is "not there right now" (503), which the app
+	// would wait out for ever.
+	var werr error
+	buf := make([]byte, 256<<10)
+	for werr == nil && err == nil {
+		var n int
+		n, err = body.Read(buf)
+		if n > 0 {
+			_, werr = dst.Write(buf[:n])
+		}
+	}
+	_ = body.Close()
+	if cerr := dst.Close(); werr == nil {
+		werr = cerr
+	}
+	switch {
+	case ctx.Err() != nil:
+		err = ctx.Err()
+	case werr != nil:
+		err = fmt.Errorf("keep the take's audio: %w", werr)
+	case !errors.Is(err, io.EOF):
+		err = &upstreamError{status: http.StatusBadGateway, msg: "the download broke off"}
+	default:
+		return dst.Name(), nil
+	}
+	_ = os.Remove(dst.Name()) // #nosec G703 -- the temp file made above
+	return "", err
 }
 
 // prune drops MP3s encoded more than a day ago, so TmpDir does not grow for as long as the worker runs.
