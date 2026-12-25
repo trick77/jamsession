@@ -583,9 +583,9 @@ func rebuild(caption string, drop func(string) bool) string {
 
 var keyscale = regexp.MustCompile(`(?i)^([A-G])\s*(#|♯|♭|b|-?\s?sharp|-?\s?flat)?[\s-]*(major|minor|maj|min|m)$`)
 
-// cleanKeyscale spells a key the way the music model takes it ("A minor", "F# minor", "B♭ major"), or returns ""
+// CleanKeyscale spells a key the way the music model takes it ("A minor", "F# minor", "B♭ major"), or returns ""
 // for anything it cannot read: the model then chooses the key.
-func cleanKeyscale(s string) string {
+func CleanKeyscale(s string) string {
 	m := keyscale.FindStringSubmatch(strings.TrimSpace(s))
 	if m == nil {
 		return ""

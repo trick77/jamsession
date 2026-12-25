@@ -1116,6 +1116,20 @@ func TestDownload_Sound(t *testing.T) {
 	}
 }
 
+func TestTagKey(t *testing.T) {
+	for in, want := range map[string]string{
+		"a min": "Am", "Bb maj": "Bb", "B♭ major": "Bb", "f♯ minor": "F#m", "Am": "Am", "C": "C", "H dur": "", "": "",
+	} {
+		if got := tagKey(in); got != want {
+			t.Errorf("%q: %q, want %q", in, got, want)
+		}
+	}
+	// The take was made in the plan's key, never in the style's instead.
+	if _, key := tempoAndKey(`{"keyscale":"H dur"}`, store.Style{Keyscale: "C major"}); key != "" {
+		t.Errorf("an unreadable plan: key %q, want none", key)
+	}
+}
+
 func TestGenreOf(t *testing.T) {
 	for caption, want := range map[string]string{
 		"":                             "",

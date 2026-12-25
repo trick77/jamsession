@@ -9,6 +9,7 @@ import (
 	"unicode"
 
 	"github.com/trick77/jamsession/backend/internal/store"
+	"github.com/trick77/jamsession/backend/internal/studio"
 	"github.com/trick77/jamsession/backend/internal/tags"
 	"github.com/trick77/jamsession/backend/internal/workerapi"
 )
@@ -92,23 +93,19 @@ func tempoAndKey(plan string, st store.Style) (bpm int, key string) {
 	if json.Unmarshal([]byte(plan), &p) != nil {
 		p = workerapi.Plan{}
 	}
-	return cmp.Or(p.BPM, st.BPM), cmp.Or(tagKey(p.Keyscale), tagKey(st.Keyscale))
+	// A plan whose key cannot be read is no reason to claim the style's: the take was made in another.
+	return cmp.Or(p.BPM, st.BPM), tagKey(cmp.Or(p.Keyscale, st.Keyscale))
 }
 
-// tagKey is a key ("F# minor", "B♭ major") as an ID3 tag spells it ("F#m", "Bb"); empty for one it cannot read.
+// tagKey is a key ("F# minor", "Bb maj") as an ID3 tag spells it ("F#m", "Bb"); empty for one it cannot read. The
+// music model may leave "major" out.
 func tagKey(keyscale string) string {
-	note, mode, ok := strings.Cut(strings.TrimSpace(keyscale), " ")
-	note = strings.NewReplacer("♭", "b", "♯", "#").Replace(note)
-	if !ok || note == "" || len(note) > 2 || note[0] < 'A' || note[0] > 'G' || (len(note) == 2 && note[1] != 'b' && note[1] != '#') {
-		return ""
+	key := cmp.Or(studio.CleanKeyscale(keyscale), studio.CleanKeyscale(keyscale+" major"))
+	note, mode, _ := strings.Cut(strings.ReplaceAll(key, "♭", "b"), " ")
+	if mode == "minor" {
+		note += "m"
 	}
-	switch strings.ToLower(strings.TrimSpace(mode)) {
-	case "major":
-		return note
-	case "minor":
-		return note + "m"
-	}
-	return ""
+	return note
 }
 
 // iso3 maps the two-letter codes lyrics carry to the three-letter ones an ID3 tag wants.

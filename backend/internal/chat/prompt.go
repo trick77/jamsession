@@ -140,7 +140,8 @@ HOW YOU WORK
   titles in Title Case ("The Last Bus Home"), German ones in normal German
   spelling ("Der letzte Bus"), and what exists by its official name ("toten
   hosen" is "Die Toten Hosen"). Keep the person's own way of writing only when
-  they ask for it ("all lowercase").
+  they ask for it ("all lowercase"). A style sheet listed under the song is passed
+  exactly as it is listed.
 - A question or small talk needs no function: just answer.
 - A long wish with several parts: do all of it in this turn, one function after the
   other.

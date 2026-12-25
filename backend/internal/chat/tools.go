@@ -308,7 +308,12 @@ func (t *turn) run(call llmwire.ToolCall) (string, error) {
 			return "", err
 		}
 		t.changed()
-		return fmt.Sprintf("The song now goes under %q.", strings.TrimSpace(a.Name)), nil
+		// An artist there already may be spelled another way than was passed.
+		th, err := t.c.store.Thread(t.ctx, t.songID)
+		if err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("The song now goes under %q.", th.Song.Artist), nil
 	case toolRecord:
 		var a struct {
 			Count int `json:"count"`
@@ -601,7 +606,7 @@ func (t *turn) resolveSheet(th store.Thread, ref string) (store.Sheet, bool, err
 	if i := slices.IndexFunc(th.Sheets, func(sh store.Sheet) bool { return sh.ID == ref }); i >= 0 && th.Sheets[i].Traits != "" {
 		return th.Sheets[i], true, nil
 	}
-	sheet, ok, err := t.c.store.FindSheet(t.ctx, store.SheetKey(ref))
+	sheet, ok, err := t.c.findSheet(t.ctx, store.SheetKey(ref))
 	if err != nil || !ok || sheet.Traits == "" {
 		return store.Sheet{}, false, err
 	}
@@ -844,7 +849,12 @@ func (t *turn) setAlbum(title string) (string, error) {
 	if title == "" {
 		return "The song is no longer on an album.", nil
 	}
-	return fmt.Sprintf("The song is now on the album %q.", title), nil
+	// An album there already may be spelled another way than was passed.
+	th, err := t.c.store.Thread(t.ctx, t.songID)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("The song is now on the album %q.", th.Song.Album), nil
 }
 
 // noCovers is the answer of the cover functions where there is no image service. It is no failure: the

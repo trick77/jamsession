@@ -3,7 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
-	"errors"
+	"slices"
 	"strings"
 )
 
@@ -27,21 +27,46 @@ func scanSong(rows *sql.Rows) (Song, error) {
 	return song, err
 }
 
-// artistID finds the artist of that name, creating it; "" for an empty name.
+func scanNamed(rows *sql.Rows) (named, error) {
+	var n named
+	err := rows.Scan(&n.id, &n.name)
+	return n, err
+}
+
+// sameName is the first of the rows whose name is that one, whatever its capitals. Compared here and not in
+// SQLite, whose NOCASE knows no "Ä".
+func sameName(rows []named, name string) (named, bool) {
+	i := slices.IndexFunc(rows, func(n named) bool { return strings.EqualFold(n.name, name) })
+	if i < 0 {
+		return named{}, false
+	}
+	return rows[i], true
+}
+
+// respelled reports whether a stored name gives way to the same one spelled otherwise: only one typed without any
+// capitals does, so that a name once written properly is never undone by a hasty one.
+func respelled(stored, name string) bool {
+	return stored != name && stored == strings.ToLower(stored)
+}
+
+// artistID finds the artist of that name, creating it; "" for an empty name. One kept all in lowercase takes the
+// capitals of the name.
 func (s *Store) artistID(ctx context.Context, q querier, name string) (string, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return "", nil
 	}
-	var id string
-	err := q.QueryRowContext(ctx, `SELECT id FROM artists WHERE name = ? COLLATE NOCASE ORDER BY created_at LIMIT 1`, name).Scan(&id)
-	if err == nil {
-		return id, nil
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
+	artists, err := collect(ctx, q, scanNamed, `SELECT id, name FROM artists ORDER BY created_at, rowid`)
+	if err != nil {
 		return "", err
 	}
-	id = newID()
+	if a, ok := sameName(artists, name); ok {
+		if respelled(a.name, name) {
+			_, err = q.ExecContext(ctx, `UPDATE artists SET name = ? WHERE id = ?`, name, a.id)
+		}
+		return a.id, err
+	}
+	id := newID()
 	_, err = q.ExecContext(ctx, `INSERT INTO artists (id, name, created_at) VALUES (?, ?, ?)`, id, name, s.stamp().UnixMilli())
 	return id, err
 }

@@ -227,6 +227,10 @@ func (s *Studio) ChangeStyle(ctx context.Context, req StyleRequest) (store.Style
 			return err
 		}
 		style.SheetID = sheetID(req.Sheet)
+		// A genre left out was not asked to change, unless the sound now comes from a reference.
+		if style.Genre == "" && req.Sheet == nil {
+			style.Genre = req.Style.Genre
+		}
 		out = style
 		return nil
 	})
@@ -256,6 +260,15 @@ func (s *Studio) SuggestNames(ctx context.Context, req NamesRequest) ([]string, 
 
 // genreMax bounds a genre in runes: it is a name, not a description.
 const genreMax = 40
+
+// cleanGenre is a genre as the model gave it; empty when it handed back the "(none)" an older style is shown with.
+func cleanGenre(s string) string {
+	s = cleanName(s)
+	if strings.EqualFold(strings.Trim(s, "()"), "none") {
+		return ""
+	}
+	return shorten(s, genreMax)
+}
 
 // styleAnswer is a style as the model answers it.
 type styleAnswer struct {
@@ -299,9 +312,9 @@ func (a styleAnswer) style(lyrics string, avoid []string, last bool) (store.Styl
 	return store.Style{
 		Summary:  summary,
 		Caption:  caption,
-		Genre:    shorten(cleanName(a.Genre), genreMax),
+		Genre:    cleanGenre(a.Genre),
 		BPM:      bpm,
-		Keyscale: cleanKeyscale(a.Keyscale),
+		Keyscale: CleanKeyscale(a.Keyscale),
 		Beats:    cleanBeats(int(a.Beats)),
 		Seconds:  cleanSeconds(int(a.Seconds)),
 	}, nil

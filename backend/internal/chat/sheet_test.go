@@ -286,6 +286,25 @@ func TestLookUpStyle_studioFails(t *testing.T) {
 	}
 }
 
+// An artist kept without their article is found by the whole name; a genre is no act.
+func TestReference_article(t *testing.T) {
+	e := newFullEnv(t, script())
+	for kind, name := range map[string]string{store.SheetArtist: "toten hosen", store.SheetGenre: "soul"} {
+		if _, err := e.st.AddSheet(t.Context(), store.Sheet{Kind: kind, Name: name, Summary: "s", Traits: "loud"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for query, want := range map[string]string{"Die Toten Hosen": "toten hosen", "The Soul": "", "Die Ärzte": ""} {
+		sh, ok, err := e.chat.findSheet(t.Context(), store.SheetKey(query))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ok != (want != "") || sh.Name != want {
+			t.Errorf("%s: found %v %q, want %q", query, ok, sh.Name, want)
+		}
+	}
+}
+
 func TestReadUp(t *testing.T) {
 	guess := func(e *env, kind, name string) store.Sheet {
 		t.Helper()
@@ -349,18 +368,22 @@ func TestReadUp(t *testing.T) {
 
 	// A name kept as it was typed gets its official spelling, but never another reference's name.
 	t.Run("the name is put right", func(t *testing.T) {
-		for name, tc := range map[string]struct{ kept, written, other, want string }{
-			"capitals":             {"die toten hosen", "Die Toten Hosen", "", "Die Toten Hosen"},
-			"the whole name":       {"toten hosen", "Die Toten Hosen", "", "Die Toten Hosen"},
-			"another artist":       {"toten hosen", "Die Ärzte", "", "toten hosen"},
-			"a name already taken": {"toten hosen", "Die Toten Hosen", "Die Toten Hosen", "toten hosen"},
+		const artist, song, genre = store.SheetArtist, store.SheetSong, store.SheetGenre
+		for name, tc := range map[string]struct{ was, kept, kind, written, asked, other, want string }{
+			"capitals":             {artist, "die toten hosen", artist, "Die Toten Hosen", "", "", "Die Toten Hosen"},
+			"the whole name":       {artist, "toten hosen", artist, "Die Toten Hosen", "", "", "Die Toten Hosen"},
+			"another artist":       {artist, "toten hosen", artist, "Die Ärzte", "", "", "toten hosen"},
+			"a name already taken": {artist, "toten hosen", artist, "Die Toten Hosen", "Toten Hosen", "Die Toten Hosen", "Toten Hosen"},
+			"a longer name":        {artist, "queen", artist, "Queen Latifah", "Queen", "", "Queen"},
+			"a song and its band":  {song, "highway to hell", song, "Highway to Hell by AC/DC", "Highway to Hell", "", "Highway to Hell"},
+			"a genre, not a band":  {genre, "soul", artist, "The Soul", "Soul", "", "Soul"},
 		} {
 			e := newFullEnv(t, script())
-			e.studio.sheet = func(sh *studio.Sheet) { sh.Kind, sh.Name = store.SheetArtist, tc.written }
+			e.studio.sheet = func(sh *studio.Sheet) { sh.Kind, sh.Name, sh.Asked = tc.kind, tc.written, tc.asked }
 			if tc.other != "" {
-				guess(e, store.SheetArtist, tc.other)
+				guess(e, artist, tc.other)
 			}
-			sh := guess(e, store.SheetArtist, tc.kept)
+			sh := guess(e, tc.was, tc.kept)
 			got, err := e.chat.ReadUp(t.Context(), sh.ID)
 			if err != nil {
 				t.Fatal(err)

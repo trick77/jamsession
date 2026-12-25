@@ -202,8 +202,8 @@ func TestCleanValues(t *testing.T) {
 		"Am": "A minor", "C maj": "C major", "B minor": "B minor", "G-major": "G major",
 		"a-Moll": "", "H minor": "", "": "", "minor": "", "A": "",
 	} {
-		if got := cleanKeyscale(in); got != want {
-			t.Errorf("cleanKeyscale(%q) = %q, want %q", in, got, want)
+		if got := CleanKeyscale(in); got != want {
+			t.Errorf("CleanKeyscale(%q) = %q, want %q", in, got, want)
 		}
 	}
 	if cleanBPM(39) != 0 || cleanBPM(40) != 40 || cleanBPM(220) != 220 || cleanBPM(221) != 0 {
