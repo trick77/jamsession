@@ -333,6 +333,20 @@ func TestReadUp(t *testing.T) {
 		}
 	})
 
+	// A band guessed at as a genre is an artist once pages say so: only a song is held to its kind.
+	t.Run("a guess of the wrong kind is put right", func(t *testing.T) {
+		e := newFullEnv(t, script())
+		e.studio.sheet = func(sh *studio.Sheet) { sh.Kind = store.SheetArtist }
+		sh := guess(e, store.SheetGenre, "Die Gleisarbeiter")
+		got, err := e.chat.ReadUp(t.Context(), sh.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Kind != store.SheetArtist || !got.Known || got.Summary != "Calm and wide." {
+			t.Errorf("read up: %+v", got)
+		}
+	})
+
 	t.Run("an artist is searched once", func(t *testing.T) {
 		e := newFullEnv(t, script())
 		sh := guess(e, store.SheetArtist, "Die Gleisarbeiter")

@@ -481,19 +481,33 @@ func (t *turn) writeSong(a writeSongArgs) (string, error) {
 		}
 		told = append(told, fmt.Sprintf("The title is %q; two more ideas are on a card.", title))
 	}
-	first := th.Song.LyricsID == "" && th.Song.StyleID == ""
-	if th.Song.LyricsID == "" {
+	tookText, tookStyle := th.Song.LyricsID == "", th.Song.StyleID == ""
+	first := tookText && tookStyle
+	if tookText {
 		if err := t.c.store.UseLyrics(t.ctx, t.songID, lyrics.ID); err != nil {
 			return "", err
 		}
 	}
-	if th.Song.StyleID == "" {
+	if tookStyle {
 		if err := t.c.store.UseStyle(t.ctx, t.songID, style.ID); err != nil {
 			return "", err
 		}
 	}
 	t.changed()
-	if !first {
+	// A song may have a text and no style (its words are from a song that exists), or the other way round: what
+	// was missing counts at once, the rest waits to be taken over. The model is told which is which.
+	const waits = `It does NOT count yet: the person takes it over with "Use this".`
+	switch {
+	case first:
+	case tookStyle:
+		told = append(told, "The new style is on a card and counts: the song had none. The new text is on a card too. "+waits+
+			" Nothing was recorded: the text that counts is the one from before.")
+		return strings.Join(told, " "), nil
+	case tookText:
+		told = append(told, "The new text is on a card and counts: the song had none. The new style is on a card too. "+waits+
+			" Nothing was recorded.")
+		return strings.Join(told, " "), nil
+	default:
 		told = append(told, `The new text and style are on cards. They do NOT count yet: the person takes each over with "Use this".`)
 		return strings.Join(told, " "), nil
 	}

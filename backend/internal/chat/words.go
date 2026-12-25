@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/trick77/jamsession/backend/internal/api"
 	"github.com/trick77/jamsession/backend/internal/store"
@@ -21,26 +20,27 @@ const (
 // words are the words of the song the query names, on its reference: those kept, else looked up on the web now
 // and kept from here on. Unlike a sound, words are never taken from what a model remembers, so here the web is
 // asked unasked, once per song. api.ErrNoSearch where the web cannot be read, api.ErrNothingFound when no page
-// holds them.
-func (c *Chat) words(ctx context.Context, songID, query string) (store.Sheet, error) {
+// holds them. title is the song's own name where the page was read just now; a reference keeps only the name
+// with who the song is by, and that cannot be taken apart again ("Stand by Me").
+func (c *Chat) words(ctx context.Context, songID, query string) (sheet store.Sheet, title string, err error) {
 	key := store.SheetKey(query)
 	kept, ok, err := c.store.FindSheet(ctx, key)
 	if err != nil {
-		return store.Sheet{}, err
+		return store.Sheet{}, "", err
 	}
 	if ok && kept.Lyrics != "" {
-		return kept, c.store.UseSheet(ctx, kept.ID)
+		return kept, "", c.store.UseSheet(ctx, kept.ID)
 	}
 	if c.search == nil || c.fetch == nil {
-		return store.Sheet{}, api.ErrNoSearch
+		return store.Sheet{}, "", api.ErrNoSearch
 	}
 	found, err := c.search.Search(ctx, query+wordsSuffix)
 	if err != nil {
 		if ctx.Err() != nil {
-			return store.Sheet{}, err
+			return store.Sheet{}, "", err
 		}
 		c.log.WarnContext(ctx, "chat: web search failed", "song", songID, "err", err)
-		return store.Sheet{}, api.ErrNothingFound
+		return store.Sheet{}, "", api.ErrNothingFound
 	}
 	var pages []api.SearchResult
 	for _, r := range found {
@@ -50,7 +50,7 @@ func (c *Chat) words(ctx context.Context, songID, query string) (store.Sheet, er
 		text, err := c.fetch.Fetch(ctx, r.URL)
 		if err != nil {
 			if ctx.Err() != nil {
-				return store.Sheet{}, err
+				return store.Sheet{}, "", err
 			}
 			c.log.WarnContext(ctx, "chat: page not read", "song", songID, "url", r.URL, "err", err)
 			continue
@@ -59,53 +59,56 @@ func (c *Chat) words(ctx context.Context, songID, query string) (store.Sheet, er
 	}
 	w, err := c.studio.SongWords(ctx, studio.WordsRequest{SongID: songID, Query: query, Pages: pages})
 	if errors.Is(err, studio.ErrNoWords) {
-		return store.Sheet{}, api.ErrNothingFound
+		return store.Sheet{}, "", api.ErrNothingFound
 	}
 	if err != nil {
-		return store.Sheet{}, err
+		return store.Sheet{}, "", err
 	}
 	// The reference of the song may be there already, with its sound and without its words, under the wording
 	// asked for or under the name the model gives the song.
 	canon := store.SheetKey(w.Name)
 	if !ok && canon != key {
 		if kept, ok, err = c.store.FindSheet(ctx, canon); err != nil {
-			return store.Sheet{}, err
+			return store.Sheet{}, "", err
 		}
 	}
-	if ok && (kept.Kind == store.SheetSong || kept.Kind == "") {
+	// One kept under the song's very name is this song, whatever it was taken for when its sound was guessed at:
+	// a second reference under the same key would hide this one's half.
+	if ok && (kept.Kind == store.SheetSong || kept.Kind == "" || kept.Key == canon) {
+		if kept.Kind != store.SheetSong {
+			kept.Kind = store.SheetSong
+			if err := c.store.RewriteSheet(ctx, kept); err != nil {
+				return store.Sheet{}, "", err
+			}
+		}
 		if err := c.store.AddSheetAlias(ctx, kept.ID, key); err != nil {
-			return store.Sheet{}, err
+			return store.Sheet{}, "", err
 		}
 		if err := c.store.SetSheetLyrics(ctx, kept.ID, w.Lyrics, w.Language, w.Source); err != nil {
-			return store.Sheet{}, err
+			return store.Sheet{}, "", err
 		}
 		if err := c.store.UseSheet(ctx, kept.ID); err != nil {
-			return store.Sheet{}, err
+			return store.Sheet{}, "", err
 		}
-		return c.store.Sheet(ctx, kept.ID)
+		sheet, err = c.store.Sheet(ctx, kept.ID)
+		return sheet, w.Title, err
 	}
 	add := store.Sheet{
 		SongID: songID, Kind: store.SheetSong, Name: w.Name, Key: canon,
 		Lyrics: w.Lyrics, LyricsLanguage: w.Language, LyricsSource: w.Source,
 	}
-	if canon != key && key != "" {
+	// The wording asked for leads here too, unless it is another reference's own name (the artist's).
+	if canon != key && key != "" && !ok {
 		add.Aliases = []string{key}
 	}
-	return c.store.AddSheet(ctx, add)
-}
-
-// songOf is the song's own name in a reference's ("Autobahn by Kraftwerk" is "Autobahn").
-func songOf(name string) string {
-	if i := strings.LastIndex(name, " by "); i > 0 {
-		name = name[:i]
-	}
-	return strings.TrimSpace(name)
+	sheet, err = c.store.AddSheet(ctx, add)
+	return sheet, w.Title, err
 }
 
 // lookUpLyrics puts the words of a song that exists on a card, as a version of this song's text. They count when
 // the song had no text that did.
 func (t *turn) lookUpLyrics(query string) (string, error) {
-	sheet, err := t.c.words(t.ctx, t.songID, query)
+	sheet, title, err := t.c.words(t.ctx, t.songID, query)
 	switch {
 	case errors.Is(err, api.ErrNoSearch):
 		return refusal("the words of a song cannot be looked up here; say so"), nil
@@ -126,11 +129,15 @@ func (t *turn) lookUpLyrics(query string) (string, error) {
 		return "", err
 	}
 	// A song that begins with these words goes under the name of the song they are from, until it gets its own.
+	// Words kept from an earlier look-up come without that name: the model, which was asked for the song, sets it.
+	named := ""
 	if th.Song.Title == "" {
-		if title := songOf(sheet.Name); title != "" {
+		if title != "" {
 			if err := t.c.store.SetTitle(t.ctx, t.songID, title); err != nil {
 				return "", err
 			}
+		} else {
+			named = fmt.Sprintf(" The song has no title yet: call %s with the name of the song these words are from.", toolSetTitle)
 		}
 	}
 	// Words too long for one recording must not become the text that counts: no style could be written beside
@@ -139,7 +146,7 @@ func (t *turn) lookUpLyrics(query string) (string, error) {
 		return fmt.Sprintf(`The words of %q are on a card, but they are too long to be recorded in one piece, so they do NOT count. `+
 			`Tell the person, and shorten them with %s, base "latest" (for example: each chorus once, fewer verses), `+
 			`unless the person asked for something that a %s call of this answer does anyway.`,
-			sheet.Name, toolChangeLyrics, toolChangeLyrics), nil
+			sheet.Name, toolChangeLyrics, toolChangeLyrics) + named, nil
 	}
 	if th.Song.LyricsID != "" {
 		return fmt.Sprintf(`The words of %q are on a card as a new text version. It does NOT count yet: the person takes it over `+
@@ -153,6 +160,6 @@ func (t *turn) lookUpLyrics(query string) (string, error) {
 	if th.Song.StyleID == "" {
 		next = fmt.Sprintf(" The song has no style yet: call %s now, with how the person wants it to sound.", toolChangeStyle)
 	}
-	return fmt.Sprintf("The words of %q are on a card and count. To change them, call %s.%s Nothing was recorded.",
-		sheet.Name, toolChangeLyrics, next), nil
+	return fmt.Sprintf("The words of %q are on a card and count. To change them, call %s.%s%s Nothing was recorded.",
+		sheet.Name, toolChangeLyrics, next, named), nil
 }

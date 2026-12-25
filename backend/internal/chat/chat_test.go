@@ -117,7 +117,9 @@ type fakeStudio struct {
 	words     []studio.WordsRequest
 	wordsName string
 	wordsBody string // the words found, where not theWords
-	wordsErr  error
+	// wordsTitle is the song's own name as the fake gives it; none unless set.
+	wordsTitle string
+	wordsErr   error
 }
 
 // theTraits is what the fake studio writes into every style sheet.
@@ -161,7 +163,7 @@ func (f *fakeStudio) SongWords(_ context.Context, req studio.WordsRequest) (stud
 	if f.wordsBody != "" {
 		body = f.wordsBody
 	}
-	return studio.Words{Name: name, Lyrics: body, Language: "de", Source: req.Pages[0].URL}, nil
+	return studio.Words{Name: name, Title: f.wordsTitle, Lyrics: body, Language: "de", Source: req.Pages[0].URL}, nil
 }
 
 func (f *fakeStudio) wordsRequests() []studio.WordsRequest {
