@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"regexp"
 	"strconv"
 	"strings"
@@ -107,6 +108,39 @@ func (n *number) UnmarshalJSON(b []byte) error {
 		}
 	}
 	return nil
+}
+
+// angle is a hue however the model wrote it (212, 212.4, "212"), and whether it wrote one at all: unlike a tempo, a
+// hue of 0 is a colour, so "none given" cannot be 0.
+type angle struct {
+	deg float64
+	set bool
+}
+
+var decimal = regexp.MustCompile(`-?\d+(?:\.\d+)?`)
+
+func (a *angle) UnmarshalJSON(b []byte) error {
+	*a = angle{}
+	var f *float64
+	if json.Unmarshal(b, &f) == nil {
+		if f != nil {
+			a.deg, a.set = *f, true
+		}
+		return nil
+	}
+	var s string
+	if json.Unmarshal(b, &s) == nil {
+		if v, err := strconv.ParseFloat(decimal.FindString(s), 64); err == nil {
+			a.deg, a.set = v, true
+		}
+	}
+	return nil
+}
+
+// cleanHue brings an angle onto the colour wheel: 360 is red again, -30 is 330.
+func cleanHue(deg float64) int {
+	n := int(math.Round(math.Mod(deg, 360)))
+	return ((n % 360) + 360) % 360
 }
 
 // text is a string that a model may also send as a list of lines.

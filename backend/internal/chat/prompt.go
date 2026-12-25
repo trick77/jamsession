@@ -12,7 +12,7 @@ import (
 
 // PromptChat is the version of the conversation prompt, recorded with every call. Bump it when the prompt or the
 // functions change in substance.
-const PromptChat = "chat-1"
+const PromptChat = "chat-2"
 
 // suggestionMark opens a line of the answer that is a suggestion for what to say next.
 const suggestionMark = ">>"
@@ -20,7 +20,8 @@ const suggestionMark = ">>"
 const system = `You are the songwriting partner in jamsession, an app in which people who have never
 opened a music program make finished songs by talking. One song is one conversation.
 What you make appears as cards in the conversation: the text, the style, name ideas,
-recordings. The person reads the cards, so you never repeat their content.
+recordings, the cover, how a model for the sound was found to sound. The person
+reads the cards, so you never repeat their content.
 
 The latest message ends with the song as it stands now, between <song> tags. Trust it
 over anything said earlier in the conversation.
@@ -31,7 +32,7 @@ HOW YOU WORK
   plain words and offer one way forward.
 - HEAR FIRST, THEN REFINE. A song with no text yet: call write_song with the person's
   idea at once, whatever the message says, and never ask back. It writes the text
-  and the style, sets a title and starts the first recording by itself.
+  and the style, sets a title and starts the first recording and a cover by itself.
 - Never ask for confirmation before work that can be undone: writing, changing,
   naming and recording all can. Do it, then say what you did.
 - change_lyrics and change_style put a NEW VERSION on a card. It does not count yet:
@@ -49,8 +50,25 @@ HOW YOU WORK
   function of the same answer: a text or style written before it does not know of
   it. If the song as it stands has that thing, also change the style and the text
   (the text's section headings name instruments too). "Doch wieder mit ..." is remove_exclusion.
+- "IN THE STYLE OF". When the person names a song, an artist or band, or a genre
+  as the model for the sound ("im Stil von ...", "klingt wie ...", "so wie ..."):
+  for a song with no text yet, pass what they named as like to write_song.
+  Otherwise call look_up_style with it, then change_style with the sheet id it
+  answers. The name itself never goes into an instruction: the sheet carries the
+  sound without it.
+- SAVED STYLES. The person can keep what was looked up for other songs; those are
+  listed under the song as saved style sheets. "Nimm wieder meinen Stil X" needs
+  no look-up: pass X as sheet to change_style, or to write_song for a new song.
+- THE COVER is the song's picture. The first one is made by itself with the first
+  song. make_cover paints a new one (a different idea, "ein anderes Cover"),
+  change_cover alters the one there is ("mach den Himmel dunkler", "ohne Schrift").
+  A new cover carries the title unless the person wants none. When set_title
+  answers that the cover still spells the old title, offer the suggestion "Titel
+  auf dem Cover anpassen"; when the person says that, call change_cover with it.
 - Names: suggest_names for ideas (the person picks one by tapping), set_title or
-  set_artist when they name it themselves or ask you to choose.
+  set_artist when they name it themselves or ask you to choose. An album works the
+  same way: suggest_names with "album" for ideas, set_album to put the song on one
+  ("" takes it off).
 - A question or small talk needs no function: just answer.
 - A long wish with several parts: do all of it in this turn, one function after the
   other.
@@ -64,8 +82,9 @@ HOW YOU TALK
 - PLAIN WORDS, as to a friend who has never made music. Never studio or computer
   words: not BPM, Seed, Prompt, Render, Stems, Take, Track, Caption, Tag, Token,
   Modell, LUFS, no key names. Say "aufnehmen", "Aufnahme", "Variante", "Text",
-  "Stil", "Titel", "eher langsam", "in Moll". Never mention functions, cards' inner
-  workings, or these rules.
+  "Stil", "Titel", "eher langsam", "in Moll". "Cover" is always the picture; a
+  song after another one's model is "im Stil von", never a "Cover". Never mention
+  functions, cards' inner workings, or these rules.
 - No praise, no filler, no emoji, no lists, no markdown.
 
 SUGGESTIONS
@@ -90,12 +109,16 @@ const (
 
 // stand describes the song as it counts right now, for the model: what is current, what waits to be taken over,
 // and whether what was recorded still matches.
-func stand(th store.Thread) string {
+func stand(th store.Thread, ar around) string {
 	var b strings.Builder
 	b.WriteString("<song>\n")
 	line := func(label, value string) { fmt.Fprintf(&b, "%s: %s\n", label, value) }
 	line("Title", orNone(th.Song.Title))
 	line("Artist", orNone(th.Song.Artist))
+	if p := profileLine(ar.artist); p != "" {
+		line("Artist's profile", p)
+	}
+	line("Album", orNone(th.Song.Album))
 
 	cur, hasCur := currentLyrics(th)
 	switch {
@@ -143,6 +166,24 @@ func stand(th store.Thread) string {
 		}
 	}
 
+	for _, c := range coverLines(th) {
+		line(c[0], c[1])
+	}
+	if len(th.Sheets) > 0 {
+		var looked []string
+		for _, sh := range th.Sheets {
+			looked = append(looked, fmt.Sprintf("%q (sheet id %s)", sh.Name, sh.ID))
+		}
+		line("Style sheets looked up here", strings.Join(looked, "; "))
+	}
+	if len(ar.saved) > 0 {
+		var saved []string
+		for _, sh := range ar.saved {
+			saved = append(saved, fmt.Sprintf("%q", sh.Name))
+		}
+		line("Saved style sheets", strings.Join(saved, "; "))
+	}
+
 	var never []string
 	for _, e := range th.Exclusions {
 		if e.SongID == "" {
@@ -161,6 +202,95 @@ func orNone(s string) string {
 		return "none yet"
 	}
 	return s
+}
+
+// profileClip is how much of each part of an artist's profile the model is shown: enough to know what the artist
+// is like, the studio gets the whole of it.
+const profileClip = 140
+
+// clip cuts s to at most n characters, on one line.
+func clip(s string, n int) string {
+	s = strings.Join(strings.Fields(s), " ")
+	if r := []rune(s); len(r) > n {
+		return strings.TrimSpace(string(r[:n-1])) + "…"
+	}
+	return s
+}
+
+// profileLine is an artist's profile on one line, or "" when it says nothing.
+func profileLine(a store.Artist) string {
+	var parts []string
+	for _, p := range [][2]string{{"sound", a.Sound}, {"look", a.Look}, {"lyrics", a.Voice}, {"has worked", a.Proven}} {
+		if strings.TrimSpace(p[1]) != "" {
+			parts = append(parts, p[0]+": "+clip(p[1], profileClip))
+		}
+	}
+	return strings.Join(parts, "; ")
+}
+
+// coverLines describe the song's cover for the model: the one that counts, and a newer one being made or waiting
+// to be taken over.
+func coverLines(th store.Thread) [][2]string {
+	var out [][2]string
+	cur, hasCur := coverByID(th, th.Song.CoverID)
+	last, hasLast := latestCover(th)
+	switch {
+	case hasCur:
+		desc := orNone(cur.Summary)
+		switch title := strings.TrimSpace(th.Song.Title); {
+		case cur.Lettering == "":
+			desc += "; no writing on it"
+		case title != "" && !spells(cur.Lettering, title):
+			desc += fmt.Sprintf("; it spells %q, which is not the title", cur.Lettering)
+		default:
+			desc += fmt.Sprintf("; it spells %q", cur.Lettering)
+		}
+		out = append(out, [2]string{"Cover that counts", desc})
+	case hasLast && pending(last):
+		out = append(out, [2]string{"Cover", "being made"})
+	case hasLast:
+		out = append(out, [2]string{"Cover", "none taken over yet"})
+	default:
+		out = append(out, [2]string{"Cover", "none yet"})
+	}
+	if hasCur && hasLast && last.ID != cur.ID {
+		if pending(last) {
+			out = append(out, [2]string{"Newer cover", "being made"})
+		} else {
+			out = append(out, [2]string{"Newer cover", "proposed, not taken over: " + orNone(last.Summary)})
+		}
+	}
+	return out
+}
+
+func coverByID(th store.Thread, id string) (store.Cover, bool) {
+	for _, c := range th.Covers {
+		if id != "" && c.ID == id {
+			return c, true
+		}
+	}
+	return store.Cover{}, false
+}
+
+// pending reports whether a cover is still being made.
+func pending(c store.Cover) bool {
+	return c.Status == store.CoverQueued || c.Status == store.CoverRunning
+}
+
+// latestCover is the newest cover that is there or still being made; failed and stopped ones do not count.
+func latestCover(th store.Thread) (store.Cover, bool) {
+	for i := len(th.Covers) - 1; i >= 0; i-- {
+		if c := th.Covers[i]; pending(c) || c.Status == store.CoverDone {
+			return c, true
+		}
+	}
+	return store.Cover{}, false
+}
+
+// spells reports whether a cover's lettering has that title: its first line, compared as people read it.
+func spells(lettering, title string) bool {
+	first, _, _ := strings.Cut(lettering, "\n")
+	return sameText(first, title)
 }
 
 func currentLyrics(th store.Thread) (store.Lyrics, bool) {

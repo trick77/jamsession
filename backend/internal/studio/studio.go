@@ -1,6 +1,7 @@
-// Package studio writes what a song is made of: lyrics, how it sounds, and names. It turns plain wishes into the
-// two texts and the values the music model takes, and holds every answer of the language model to that model's
-// rules in code, because a prompt alone guarantees nothing.
+// Package studio writes what a song is made of: lyrics, how it sounds, names, and what its cover should show. It
+// also writes down how a named song, artist or genre sounds, and keeps an artist's profile. It turns plain wishes
+// into the texts and values the music and image models take, and holds every answer of the language model to
+// those models' rules in code, because a prompt alone guarantees nothing.
 //
 // It has no HTTP and keeps nothing itself; the only thing it stores is a record of each language-model call.
 package studio
@@ -36,6 +37,7 @@ const RoleWrite = "write"
 const (
 	NameTitle  = "title"
 	NameArtist = "artist"
+	NameAlbum  = "album"
 )
 
 // answerTokens caps what the model may answer: a full draft is about 1500 tokens, twice that leaves room for a
@@ -70,10 +72,17 @@ type DraftRequest struct {
 	Taken []string
 	// Exclusions are things the song must never have, in the person's words.
 	Exclusions []string
+	// Sheet is the style sheet the sound is written from; nil for none.
+	Sheet *store.Sheet
+	// ArtistSound, ArtistVoice and ArtistProven are the profile of the artist the song goes under, where there is
+	// one: how they sound, how their lyrics speak, what has worked for them.
+	ArtistSound  string
+	ArtistVoice  string
+	ArtistProven string
 }
 
-// Draft is a song as first written. Style carries Summary, Caption, BPM, Keyscale, Beats and Seconds; the rest of
-// it is the caller's.
+// Draft is a song as first written. Style carries Summary, Caption, BPM, Keyscale, Beats, Seconds and the id of the
+// sheet it was written from; the rest of it is the caller's.
 type Draft struct {
 	// Titles are up to three, the obvious one first.
 	Titles   []string
@@ -94,6 +103,8 @@ type LyricsRequest struct {
 	// Style is how the song sounds, so the words keep fitting it.
 	Style      store.Style
 	Exclusions []string
+	// ArtistVoice is how the artist's lyrics speak, where the song has an artist with a profile.
+	ArtistVoice string
 }
 
 // Lyrics are rewritten lyrics.
@@ -110,18 +121,23 @@ type StyleRequest struct {
 	// Lyrics are the words the style goes with, for context and for the length both may have together.
 	Lyrics     string
 	Exclusions []string
+	// Sheet is the style sheet the new style is written from; nil for none.
+	Sheet *store.Sheet
+	// ArtistSound is how the artist usually sounds, where the song has an artist with a profile.
+	ArtistSound string
 }
 
 // NamesRequest asks for names.
 type NamesRequest struct {
 	SongID string
-	// What is NameTitle or NameArtist.
+	// What is NameTitle, NameArtist or NameAlbum.
 	What        string
 	Lyrics      string
 	Language    string
 	Style       store.Style
 	Instruction string
-	// Taken are names in use and names already suggested.
+	// Taken are names in use and names already suggested: for an artist every artist there is, for an album the
+	// artist's albums. None of them is suggested again.
 	Taken []string
 }
 
@@ -150,6 +166,7 @@ func (s *Studio) Draft(ctx context.Context, req DraftRequest) (Draft, error) {
 		if err != nil {
 			return err
 		}
+		style.SheetID = sheetID(req.Sheet)
 		out = Draft{
 			Titles:   cleanNames(a.Titles, req.Taken, 3),
 			Lyrics:   lyrics,
@@ -188,7 +205,16 @@ func (s *Studio) RewriteLyrics(ctx context.Context, req LyricsRequest) (Lyrics, 
 	return out, err
 }
 
-// ChangeStyle changes how the song sounds as instructed and keeps what was not asked to change.
+// sheetID is the id a style written from that sheet carries.
+func sheetID(sh *store.Sheet) string {
+	if sh == nil {
+		return ""
+	}
+	return sh.ID
+}
+
+// ChangeStyle changes how the song sounds as instructed and keeps what was not asked to change. With a sheet the
+// new style is written from it, and names it.
 func (s *Studio) ChangeStyle(ctx context.Context, req StyleRequest) (store.Style, error) {
 	var out store.Style
 	err := s.ask(ctx, req.SongID, PromptStyle, styleSystem, styleUser(req), func(raw string, last bool) error {
@@ -200,15 +226,16 @@ func (s *Studio) ChangeStyle(ctx context.Context, req StyleRequest) (store.Style
 		if err != nil {
 			return err
 		}
+		style.SheetID = sheetID(req.Sheet)
 		out = style
 		return nil
 	})
 	return out, err
 }
 
-// SuggestNames suggests up to three titles or artist names, none of them taken.
+// SuggestNames suggests up to three titles, artist names or album titles, none of them taken.
 func (s *Studio) SuggestNames(ctx context.Context, req NamesRequest) ([]string, error) {
-	if req.What != NameTitle && req.What != NameArtist {
+	if req.What != NameTitle && req.What != NameArtist && req.What != NameAlbum {
 		return nil, fmt.Errorf("studio: cannot name a %q", req.What)
 	}
 	var out []string
@@ -293,7 +320,11 @@ func checkLyrics(raw string, avoid []string) (string, error) {
 // ask sends one request and hands the answer to check. An answer check refuses is sent back once with the
 // reason; check learns through last that no further try follows. Every call is recorded.
 func (s *Studio) ask(ctx context.Context, songID, prompt, system, user string, check func(raw string, last bool) error) error {
-	msgs := []llmwire.Message{llmwire.System(system), llmwire.User(user)}
+	return s.askWith(ctx, songID, prompt, []llmwire.Message{llmwire.System(system), llmwire.User(user)}, check)
+}
+
+// askWith is ask for a request that is more than a system text and a user text.
+func (s *Studio) askWith(ctx context.Context, songID, prompt string, msgs []llmwire.Message, check func(raw string, last bool) error) error {
 	const tries = 2
 	for try := 1; ; try++ {
 		resp, err := s.call(ctx, songID, prompt, msgs)

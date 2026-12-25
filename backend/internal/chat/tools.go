@@ -4,10 +4,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/trick77/toolkit/llmwire"
 
+	"github.com/trick77/jamsession/backend/internal/api"
 	"github.com/trick77/jamsession/backend/internal/store"
 	"github.com/trick77/jamsession/backend/internal/studio"
 )
@@ -23,12 +25,21 @@ const (
 	toolRecord          = "record"
 	toolExclude         = "exclude"
 	toolRemoveExclusion = "remove_exclusion"
+	toolLookUpStyle     = "look_up_style"
+	toolMakeCover       = "make_cover"
+	toolChangeCover     = "change_cover"
+	toolSetAlbum        = "set_album"
 )
 
 const (
 	defaultVariants = 3
 	maxVariants     = 8
 	baseLatest      = "latest"
+	// searchSuffix turns a name into a search for how it sounds; the name alone finds shops and lyrics.
+	searchSuffix = " musical style instrumentation production"
+	// perSearch is how many pages of one search go on to the studio, so that a second search is not crowded out
+	// by the first.
+	perSearch = 4
 )
 
 // object is the schema of a function's arguments. "required" is left out when nothing is: JSON Schema wants an
@@ -43,6 +54,13 @@ func object(required []string, props map[string]any) map[string]any {
 
 func str(desc string) map[string]any { return map[string]any{"type": "string", "description": desc} }
 
+func boolean(desc string) map[string]any {
+	return map[string]any{"type": "boolean", "description": desc}
+}
+
+const sheetParam = `A style sheet to write the sound from: the sheet id look_up_style answered, or the name of ` +
+	`a saved style sheet.`
+
 var baseParam = map[string]any{
 	"type": "string", "enum": []string{"current", baseLatest},
 	"description": `Which version to start from: "current" (default) is the one that counts; "latest" is the ` +
@@ -53,9 +71,14 @@ var tools = []llmwire.Tool{
 	{
 		Name: toolWriteSong,
 		Description: "Write a whole new song from an idea: title ideas, the text and the style. For a song that " +
-			"has nothing yet it also sets the title, makes text and style count, and starts the first recording.",
+			"has nothing yet it also sets the title, makes text and style count, and starts the first recording " +
+			"and a cover.",
 		Parameters: object([]string{"idea"}, map[string]any{
-			"idea": str("What the song should be, with every detail the person gave: subject, mood, genre, language, voice."),
+			"idea":  str("What the song should be, with every detail the person gave: subject, mood, genre, language, voice."),
+			"sheet": str(sheetParam),
+			"like": str(`A song, artist or genre the person names as the model for the sound ("Nachtzug nach Chur ` +
+				`von den Gleisarbeitern"); it is looked up first. Not together with sheet.`),
+			"like_is_song": boolean("True when like names one particular song."),
 		}),
 	},
 	{
@@ -70,17 +93,49 @@ var tools = []llmwire.Tool{
 	{
 		Name: toolChangeStyle,
 		Description: "Change how the song sounds as instructed (tempo, mood, voice, instruments, genre); the rest " +
-			"stays. The result is a new version on a card for the person to take over.",
+			"stays. With a sheet the style is written from it. The result is a new version on a card for the " +
+			"person to take over.",
 		Parameters: object([]string{"instruction"}, map[string]any{
-			"instruction": str("What should change, in the person's words."),
+			"instruction": str("What should change, in the person's words, without the name of any real artist or song."),
 			"base":        baseParam,
+			"sheet":       str(sheetParam),
 		}),
+	},
+	{
+		Name: toolLookUpStyle,
+		Description: "Find out how a named song, artist or genre sounds and put it on a card as a style sheet. " +
+			"It changes nothing about the song: pass the sheet on to change_style or write_song.",
+		Parameters: object([]string{"query"}, map[string]any{
+			"query": str(`What the person named, and nothing else: the song with who it is by, the artist, or the genre.`),
+			"song":  boolean("True when the query names one particular song."),
+		}),
+	},
+	{
+		Name: toolMakeCover,
+		Description: "Paint a new cover from the song's text. Its card shows the progress. The first cover is " +
+			"made by itself; this is for another one.",
+		Parameters: object(nil, map[string]any{
+			"instruction": str(`The person's wish for the picture, if they gave one ("gemalt, viel Blau").`),
+			"with_title":  boolean("Whether the title is lettered into the picture; true unless the person wants no writing."),
+		}),
+	},
+	{
+		Name:        toolChangeCover,
+		Description: "Change the cover there is, keeping the rest of the picture. Its card shows the progress.",
+		Parameters: object([]string{"instruction"}, map[string]any{
+			"instruction": str("What should change about the picture, in the person's words."),
+		}),
+	},
+	{
+		Name:        toolSetAlbum,
+		Description: `Put the song on the album of this title, creating it; "" takes the song off its album.`,
+		Parameters:  object([]string{"title"}, map[string]any{"title": str("The album's title.")}),
 	},
 	{
 		Name:        toolSuggestNames,
 		Description: "Show three name ideas on a card; the person picks one by tapping.",
 		Parameters: object([]string{"what"}, map[string]any{
-			"what":        map[string]any{"type": "string", "enum": []string{studio.NameTitle, studio.NameArtist}},
+			"what":        map[string]any{"type": "string", "enum": []string{studio.NameTitle, studio.NameArtist, studio.NameAlbum}},
 			"instruction": str(`A wish for the names, if the person gave one ("kürzer", "auf Englisch").`),
 		}),
 	},
@@ -170,11 +225,41 @@ func (t *turn) run(call llmwire.ToolCall) (string, error) {
 		if !parse(&a) || strings.TrimSpace(a.Title) == "" {
 			return refusal("no title given"), nil
 		}
-		if err := t.c.store.SetTitle(t.ctx, t.songID, a.Title); err != nil {
-			return "", err
+		return t.setTitle(strings.TrimSpace(a.Title))
+	case toolSetAlbum:
+		var a struct {
+			Title *string `json:"title"`
 		}
-		t.changed()
-		return fmt.Sprintf("The title is now %q.", strings.TrimSpace(a.Title)), nil
+		if !parse(&a) || a.Title == nil {
+			return refusal(`no album title given; "" takes the song off its album`), nil
+		}
+		return t.setAlbum(strings.TrimSpace(*a.Title))
+	case toolLookUpStyle:
+		var a struct {
+			Query string `json:"query"`
+			Song  bool   `json:"song"`
+		}
+		if !parse(&a) || strings.TrimSpace(a.Query) == "" {
+			return refusal("nothing to look up given"), nil
+		}
+		return t.lookUpStyle(strings.TrimSpace(a.Query), a.Song)
+	case toolMakeCover:
+		var a struct {
+			Instruction string `json:"instruction"`
+			WithTitle   *bool  `json:"with_title"`
+		}
+		if !parse(&a) {
+			return bad, nil
+		}
+		return t.makeCover(a.Instruction, a.WithTitle == nil || *a.WithTitle)
+	case toolChangeCover:
+		var a struct {
+			Instruction string `json:"instruction"`
+		}
+		if !parse(&a) || strings.TrimSpace(a.Instruction) == "" {
+			return refusal("no change to the cover given"), nil
+		}
+		return t.changeCover(strings.TrimSpace(a.Instruction))
 	case toolSetArtist:
 		var a struct {
 			Name string `json:"name"`
@@ -217,12 +302,16 @@ func (t *turn) run(call llmwire.ToolCall) (string, error) {
 }
 
 type writeSongArgs struct {
-	Idea string `json:"idea"`
+	Idea       string `json:"idea"`
+	Sheet      string `json:"sheet"`
+	Like       string `json:"like"`
+	LikeIsSong bool   `json:"like_is_song"`
 }
 
 type changeArgs struct {
 	Instruction string `json:"instruction"`
 	Base        string `json:"base"`
+	Sheet       string `json:"sheet"`
 }
 
 func exclusionTexts(th store.Thread) []string {
@@ -294,13 +383,29 @@ func (t *turn) writeSong(a writeSongArgs) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	artist, err := t.artist(th)
+	if err != nil {
+		return "", err
+	}
+	var told []string
+	sheet, note, err := t.sheetFor(th, a)
+	if err != nil {
+		return "", err
+	}
+	if note != "" {
+		told = append(told, note)
+	}
 	d, err := t.c.studio.Draft(t.ctx, studio.DraftRequest{
 		SongID: t.songID, Idea: a.Idea, Said: t.job.msg.Text, Taken: taken, Exclusions: exclusionTexts(th),
+		Sheet: sheet, ArtistSound: artist.Sound, ArtistVoice: artist.Voice, ArtistProven: artist.Proven,
 	})
 	if err != nil {
 		return "", err
 	}
 	t.wrote = true
+	if sheet != nil {
+		d.Style.SheetID = sheet.ID
+	}
 
 	if len(d.Titles) > 0 {
 		if err := t.namesCard(studio.NameTitle, d.Titles); err != nil {
@@ -323,12 +428,13 @@ func (t *turn) writeSong(a writeSongArgs) (string, error) {
 		return "", err
 	}
 
-	var told []string
-	if th.Song.Title == "" && len(d.Titles) > 0 {
-		if err := t.c.store.SetTitle(t.ctx, t.songID, d.Titles[0]); err != nil {
+	title := th.Song.Title
+	if title == "" && len(d.Titles) > 0 {
+		title = d.Titles[0]
+		if err := t.c.store.SetTitle(t.ctx, t.songID, title); err != nil {
 			return "", err
 		}
-		told = append(told, fmt.Sprintf("The title is %q; two more ideas are on a card.", d.Titles[0]))
+		told = append(told, fmt.Sprintf("The title is %q; two more ideas are on a card.", title))
 	}
 	first := th.Song.LyricsID == "" && th.Song.StyleID == ""
 	if th.Song.LyricsID == "" {
@@ -354,7 +460,172 @@ func (t *turn) writeSong(a writeSongArgs) (string, error) {
 		t.recorded = true
 		told = append(told, "The first recording has started, in three variants; it takes a few minutes.")
 	}
+	// The cover is made alongside, unasked. The song is written and being recorded by now, so a cover that cannot
+	// be started is no reason to call the turn failed: the person can ask for one later.
+	if len(th.Covers) == 0 && t.c.paint != nil && !t.painted {
+		req, err := t.c.studio.CoverBrief(t.ctx, studio.CoverBriefRequest{
+			SongID: t.songID, Title: title, Artist: th.Song.Artist, Lyrics: d.Lyrics, StyleSummary: d.Style.Summary,
+			ArtistLook: artist.Look, Lettering: true, Exclusions: exclusionTexts(th),
+		})
+		if err == nil {
+			_, err = t.c.paint.Paint(t.ctx, t.songID, req)
+		}
+		if err != nil {
+			t.c.log.WarnContext(t.ctx, "chat: the first cover was not started", "song", t.songID, "err", err)
+		} else {
+			t.painted = true
+			t.changed()
+			told = append(told, "A cover is being made alongside.")
+		}
+	}
 	return strings.Join(told, " "), nil
+}
+
+// sheetFor finds the style sheet a new song is written from: the one named, or one looked up for what the song
+// should sound like. nil for none. A sheet that is asked for and cannot be had does not stop the song: it is
+// written without, and note says so.
+func (t *turn) sheetFor(th store.Thread, a writeSongArgs) (*store.Sheet, string, error) {
+	ref, like := strings.TrimSpace(a.Sheet), strings.TrimSpace(a.Like)
+	if ref != "" {
+		sheet, ok, err := t.resolveSheet(th, ref)
+		if err != nil {
+			return nil, "", err
+		}
+		if ok {
+			return &sheet, fmt.Sprintf("The sound is written from the style sheet %q.", sheet.Name), nil
+		}
+		if like == "" {
+			like = ref // a name that is no sheet yet is one to look up
+		}
+	}
+	if like == "" {
+		return nil, "", nil
+	}
+	sheet, web, err := t.lookUp(like, a.LikeIsSong)
+	if err != nil {
+		if t.ctx.Err() != nil {
+			return nil, "", err
+		}
+		t.c.log.WarnContext(t.ctx, "chat: style not looked up", "song", t.songID, "err", err)
+		return nil, fmt.Sprintf("How %q sounds could NOT be looked up; the song is written without it.", like), nil
+	}
+	return &sheet, fmt.Sprintf("How %q sounds is on a card (%s) and the sound is written from it.%s", sheet.Name, sheet.Summary, web), nil
+}
+
+// lookUp finds out how what the query names sounds and puts the sheet on a card. web is a remark for the model
+// when the sheet was written without the web. A search that fails never fails the look-up: the sheet is then
+// written from what the writing model knows.
+func (t *turn) lookUp(query string, song bool) (sheet store.Sheet, web string, err error) {
+	results, web, err := t.searchFor(query, song)
+	if err != nil {
+		return store.Sheet{}, "", err
+	}
+	written, err := t.c.studio.StyleSheet(t.ctx, studio.SheetRequest{SongID: t.songID, Query: query, Results: results})
+	if err != nil {
+		return store.Sheet{}, "", err
+	}
+	sheet, err = t.c.store.AddSheet(t.ctx, store.Sheet{
+		SongID: t.songID, Name: written.Name, Summary: written.Summary, Traits: written.Traits, Sources: written.Sources,
+	})
+	if err != nil {
+		return store.Sheet{}, "", err
+	}
+	if err := t.card(store.ItemSheet, sheet.ID); err != nil {
+		return store.Sheet{}, "", err
+	}
+	return sheet, web, nil
+}
+
+// searchFor asks the web how what the query names sounds: once for the sound, and for a song once more for the
+// song itself. web says, for the model, why there are no pages when there are none. Only the turn being stopped
+// is an error.
+func (t *turn) searchFor(query string, song bool) (results []api.SearchResult, web string, err error) {
+	const unsearched = ", so it was written from what is generally known."
+	if t.c.search == nil {
+		return nil, " The web cannot be searched here" + unsearched, nil
+	}
+	queries := []string{query + searchSuffix}
+	if song {
+		queries = append(queries, query) // the page about the song rather than about its genre
+	}
+	failed := 0
+	for _, q := range queries {
+		found, err := t.c.search.Search(t.ctx, q)
+		if err != nil {
+			if t.ctx.Err() != nil {
+				return nil, "", err
+			}
+			failed++
+			t.c.log.WarnContext(t.ctx, "chat: web search failed", "song", t.songID, "err", err)
+			continue
+		}
+		results = append(results, found[:min(len(found), perSearch)]...)
+	}
+	switch {
+	case len(results) > 0:
+		return results, "", nil
+	case failed == len(queries):
+		return nil, " The web search did not work" + unsearched, nil
+	}
+	return nil, " The web search found nothing" + unsearched, nil
+}
+
+// lookUpStyle is lookUp as the model calls it: the answer hands the sheet on to the function that uses it.
+func (t *turn) lookUpStyle(query string, song bool) (string, error) {
+	th, err := t.c.store.Thread(t.ctx, t.songID)
+	if err != nil {
+		return "", err
+	}
+	sheet, web, err := t.lookUp(query, song)
+	if err != nil {
+		return "", err
+	}
+	next := fmt.Sprintf("call %s with sheet %q", toolChangeStyle, sheet.ID)
+	if len(th.Styles) == 0 {
+		next = fmt.Sprintf("call %s with sheet %q", toolWriteSong, sheet.ID)
+	}
+	return fmt.Sprintf("How %q sounds is on a card: %s (sheet id %s).%s Nothing about the song has changed yet: now %s.",
+		sheet.Name, sheet.Summary, sheet.ID, web, next), nil
+}
+
+// resolveSheet finds the style sheet the model means: one of this thread by its id or its name, else a saved one
+// by its name, whole or in part. The newest of several wins.
+func (t *turn) resolveSheet(th store.Thread, ref string) (store.Sheet, bool, error) {
+	saved, err := t.c.store.SavedSheets(t.ctx)
+	if err != nil {
+		return store.Sheet{}, false, err
+	}
+	// Both lists newest first; the thread's come first.
+	sheets := slices.Clone(th.Sheets)
+	slices.Reverse(sheets)
+	sheets = append(sheets, saved...)
+	for _, match := range []func(store.Sheet) bool{
+		func(sh store.Sheet) bool { return sh.ID == ref },
+		func(sh store.Sheet) bool { return sameText(sh.Name, ref) },
+		func(sh store.Sheet) bool { return strings.Contains(strings.ToLower(sh.Name), strings.ToLower(ref)) },
+	} {
+		if i := slices.IndexFunc(sheets, match); i >= 0 {
+			return sheets[i], true, nil
+		}
+	}
+	return store.Sheet{}, false, nil
+}
+
+// knownSheets names the style sheets the model can pass, for a refusal it can act on.
+func (t *turn) knownSheets(th store.Thread) string {
+	var names []string
+	for _, sh := range th.Sheets {
+		names = append(names, fmt.Sprintf("%q (sheet id %s)", sh.Name, sh.ID))
+	}
+	if saved, err := t.c.store.SavedSheets(t.ctx); err == nil {
+		for _, sh := range saved {
+			names = append(names, fmt.Sprintf("%q (saved)", sh.Name))
+		}
+	}
+	if len(names) == 0 {
+		return "none"
+	}
+	return strings.Join(names, "; ")
 }
 
 // changeLyrics rewrites the text into a new version on a card. It counts only if the song had no text that did.
@@ -381,9 +652,13 @@ func (t *turn) changeLyrics(a changeArgs) (string, error) {
 		return refusal("the song has no text yet; write it with %s", toolWriteSong), nil
 	}
 	style, _ := currentStyle(th)
+	artist, err := t.artist(th)
+	if err != nil {
+		return "", err
+	}
 	out, err := t.c.studio.RewriteLyrics(t.ctx, studio.LyricsRequest{
 		SongID: t.songID, Lyrics: base.Body, Language: base.Language, Instruction: a.Instruction,
-		Lines: lines, Style: style, Exclusions: exclusionTexts(th),
+		Lines: lines, Style: style, Exclusions: exclusionTexts(th), ArtistVoice: artist.Voice,
 	})
 	if err != nil {
 		return "", err
@@ -423,14 +698,35 @@ func (t *turn) changeStyle(a changeArgs) (string, error) {
 	if !ok {
 		return refusal("the song has no style yet; write it with %s", toolWriteSong), nil
 	}
+	var sheet *store.Sheet
+	from := ""
+	if ref := strings.TrimSpace(a.Sheet); ref != "" {
+		found, ok, err := t.resolveSheet(th, ref)
+		if err != nil {
+			return "", err
+		}
+		if !ok {
+			return refusal("there is no style sheet %q. There are: %s. A song, artist or genre that is not among them is looked up with %s first",
+				ref, t.knownSheets(th), toolLookUpStyle), nil
+		}
+		sheet, from = &found, fmt.Sprintf(" It is written from the style sheet %q.", found.Name)
+	}
 	lyrics, _ := currentLyrics(th)
+	artist, err := t.artist(th)
+	if err != nil {
+		return "", err
+	}
 	out, err := t.c.studio.ChangeStyle(t.ctx, studio.StyleRequest{
 		SongID: t.songID, Style: base, Instruction: a.Instruction, Lyrics: lyrics.Body, Exclusions: exclusionTexts(th),
+		Sheet: sheet, ArtistSound: artist.Sound,
 	})
 	if err != nil {
 		return "", err
 	}
 	out.SongID = t.songID
+	if sheet != nil {
+		out.SheetID = sheet.ID
+	}
 	style, err := t.c.store.AddStyle(t.ctx, out)
 	if err != nil {
 		return "", err
@@ -439,19 +735,19 @@ func (t *turn) changeStyle(a changeArgs) (string, error) {
 		return "", err
 	}
 	if th.Song.StyleID != "" {
-		return fmt.Sprintf(`The new style version is on a card (%s). It does NOT count yet: the person takes it over with "Übernehmen". Nothing was recorded.`, style.Summary), nil
+		return fmt.Sprintf(`The new style version is on a card (%s).%s It does NOT count yet: the person takes it over with "Übernehmen". Nothing was recorded.`, style.Summary, from), nil
 	}
 	if err := t.c.store.UseStyle(t.ctx, t.songID, style.ID); err != nil {
 		return "", err
 	}
 	t.changed()
-	return fmt.Sprintf("The new style version is on a card and counts (%s).", style.Summary), nil
+	return fmt.Sprintf("The new style version is on a card and counts (%s).%s", style.Summary, from), nil
 }
 
 // suggestNames shows name ideas on a card.
 func (t *turn) suggestNames(what, instruction string) (string, error) {
-	if what != studio.NameTitle && what != studio.NameArtist {
-		return refusal(`what must be %q or %q`, studio.NameTitle, studio.NameArtist), nil
+	if what != studio.NameTitle && what != studio.NameArtist && what != studio.NameAlbum {
+		return refusal(`what must be %q, %q or %q`, studio.NameTitle, studio.NameArtist, studio.NameAlbum), nil
 	}
 	th, err := t.c.store.Thread(t.ctx, t.songID)
 	if err != nil {
@@ -468,11 +764,13 @@ func (t *turn) suggestNames(what, instruction string) (string, error) {
 		style, _ = latestStyle(th)
 	}
 	var taken []string
-	if what == studio.NameTitle {
+	switch what {
+	case studio.NameTitle:
 		if taken, err = t.takenTitles(th); err != nil {
 			return "", err
 		}
-	} else {
+	case studio.NameArtist:
+		// No artist is suggested that there already is: picking it would put the song under someone else.
 		artists, err := t.c.store.Artists(t.ctx)
 		if err != nil {
 			return "", err
@@ -480,6 +778,20 @@ func (t *turn) suggestNames(what, instruction string) (string, error) {
 		taken = suggested(th, studio.NameArtist)
 		for _, a := range artists {
 			taken = append(taken, a.Name)
+		}
+	case studio.NameAlbum:
+		// An album the artist has is picked by naming it, not suggested as new; and an album is not called after
+		// the one song.
+		albums, err := t.c.store.Albums(t.ctx, th.Song.ArtistID)
+		if err != nil {
+			return "", err
+		}
+		taken = suggested(th, studio.NameAlbum)
+		for _, al := range albums {
+			taken = append(taken, al.Title)
+		}
+		if th.Song.Title != "" {
+			taken = append(taken, th.Song.Title)
 		}
 	}
 	names, err := t.c.studio.SuggestNames(t.ctx, studio.NamesRequest{
@@ -494,6 +806,163 @@ func (t *turn) suggestNames(what, instruction string) (string, error) {
 	}
 	return fmt.Sprintf("Name ideas are on a card for the person to pick from: %s. Nothing was renamed.",
 		strings.Join(names, ", ")), nil
+}
+
+// setTitle names the song. A cover that spells the old title does not follow by itself: the model is told to
+// offer it.
+func (t *turn) setTitle(title string) (string, error) {
+	if err := t.c.store.SetTitle(t.ctx, t.songID, title); err != nil {
+		return "", err
+	}
+	t.changed()
+	told := fmt.Sprintf("The title is now %q.", title)
+	if t.c.paint == nil {
+		return told, nil
+	}
+	th, err := t.c.store.Thread(t.ctx, t.songID)
+	if err != nil {
+		return "", err
+	}
+	cover, ok := coverByID(th, th.Song.CoverID)
+	if !ok {
+		cover, ok = latestCover(th)
+	}
+	if ok && cover.Lettering != "" && !spells(cover.Lettering, title) {
+		told += fmt.Sprintf(` The cover still spells %q. Do not change it unasked: offer the suggestion `+
+			`">> Titel auf dem Cover anpassen"; when the person says so, call %s with it.`, cover.Lettering, toolChangeCover)
+	}
+	return told, nil
+}
+
+// setAlbum puts the song on an album of its artist, or takes it off with "".
+func (t *turn) setAlbum(title string) (string, error) {
+	if err := t.c.store.SetAlbum(t.ctx, t.songID, title); err != nil {
+		return "", err
+	}
+	t.changed()
+	if title == "" {
+		return "The song is no longer on an album.", nil
+	}
+	return fmt.Sprintf("The song is now on the album %q.", title), nil
+}
+
+// noCovers is the answer of the cover functions where there is no image service. It is no failure: the
+// conversation goes on without pictures.
+func noCovers() string {
+	return refusal("covers cannot be made here, no image service is set up. Tell the person so in plain words; " +
+		"everything else works as usual")
+}
+
+// makeCover has a new picture painted from the song as it stands.
+func (t *turn) makeCover(instruction string, withTitle bool) (string, error) {
+	if t.c.paint == nil {
+		return noCovers(), nil
+	}
+	if t.painted {
+		return "A cover was already started in this turn; no second one was queued.", nil
+	}
+	th, err := t.c.store.Thread(t.ctx, t.songID)
+	if err != nil {
+		return "", err
+	}
+	lyrics, ok := currentLyrics(th)
+	if !ok {
+		if lyrics, ok = latestLyrics(th); !ok {
+			return refusal("the song has no text yet to picture; write it with %s", toolWriteSong), nil
+		}
+	}
+	style, ok := currentStyle(th)
+	if !ok {
+		style, _ = latestStyle(th)
+	}
+	artist, err := t.artist(th)
+	if err != nil {
+		return "", err
+	}
+	req, err := t.c.studio.CoverBrief(t.ctx, studio.CoverBriefRequest{
+		SongID: t.songID, Title: th.Song.Title, Artist: th.Song.Artist, Lyrics: lyrics.Body, StyleSummary: style.Summary,
+		ArtistLook: artist.Look, Instruction: instruction, Lettering: withTitle, Exclusions: exclusionTexts(th),
+	})
+	if err != nil {
+		return "", err
+	}
+	req.BaseID = "" // a new picture, whatever came back
+	if _, err := t.c.paint.Paint(t.ctx, t.songID, req); err != nil {
+		return "", err
+	}
+	t.painted = true
+	t.changed()
+	counts := "It becomes the song's cover when it is done."
+	if th.Song.CoverID != "" {
+		counts = `It does NOT count yet: the person takes it over with "Übernehmen" once it is done.`
+	}
+	return fmt.Sprintf("A new cover is being made (%s %s); its card shows the progress, it takes about a minute. %s",
+		req.Summary, writing(req.Lettering), counts), nil
+}
+
+// writing says for the model what a cover spells.
+func writing(lettering string) string {
+	if lettering == "" {
+		return "No writing on it."
+	}
+	return fmt.Sprintf("It spells %q.", lettering)
+}
+
+// changeCover has the cover that counts, or else the newest finished one, painted again with a change.
+func (t *turn) changeCover(instruction string) (string, error) {
+	if t.c.paint == nil {
+		return noCovers(), nil
+	}
+	if t.painted {
+		return "A cover was already started in this turn; no second one was queued.", nil
+	}
+	th, err := t.c.store.Thread(t.ctx, t.songID)
+	if err != nil {
+		return "", err
+	}
+	finished := func(c store.Cover) bool { return c.Status == store.CoverDone && c.HasImage }
+	base, ok := coverByID(th, th.Song.CoverID)
+	if !ok || !finished(base) {
+		ok = false
+		for i := len(th.Covers) - 1; i >= 0 && !ok; i-- {
+			if finished(th.Covers[i]) {
+				base, ok = th.Covers[i], true
+			}
+		}
+	}
+	if !ok {
+		if slices.ContainsFunc(th.Covers, pending) {
+			return refusal("the cover is still being made and can only be changed once it is there. Tell the " +
+				"person to ask again in a moment"), nil
+		}
+		return refusal("the song has no cover yet to change; offer to make one (%s)", toolMakeCover), nil
+	}
+	artist, err := t.artist(th)
+	if err != nil {
+		return "", err
+	}
+	lyrics, _ := currentLyrics(th)
+	style, _ := currentStyle(th)
+	req, err := t.c.studio.CoverBrief(t.ctx, studio.CoverBriefRequest{
+		SongID: t.songID, Title: th.Song.Title, Artist: th.Song.Artist, Lyrics: lyrics.Body, StyleSummary: style.Summary,
+		ArtistLook: artist.Look, Instruction: instruction, Base: &base, Lettering: base.Lettering != "",
+		Exclusions: exclusionTexts(th),
+	})
+	if err != nil {
+		return "", err
+	}
+	req.BaseID = base.ID // the picture that is changed, whatever came back
+	if _, err := t.c.paint.Paint(t.ctx, t.songID, req); err != nil {
+		return "", err
+	}
+	t.painted = true
+	t.changed()
+	counts := "It replaces the song's cover when it is done."
+	if base.ID != th.Song.CoverID {
+		counts = `It does NOT count yet: the person takes it over with "Übernehmen" once it is done.`
+	}
+	return fmt.Sprintf("The changed cover is being made (%s %s); its card shows the progress, it takes about a minute. %s",
+		req.Summary, writing(req.Lettering), counts), nil
 }
 
 // record queues a recording of the text and style that count.

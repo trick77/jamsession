@@ -97,14 +97,99 @@ func script(steps ...*llmwire.ChatResponse) func(context.Context, llmwire.ChatRe
 }
 
 type fakeStudio struct {
+	mu     sync.Mutex
+	drafts []studio.DraftRequest
+	lyrics []studio.LyricsRequest
+	styles []studio.StyleRequest
+	names  []studio.NamesRequest
+	sheets []studio.SheetRequest
+	covers []studio.CoverBriefRequest
+	err    error
+	// sheetErr and coverErr fail only the style sheet and the cover brief.
+	sheetErr error
+	coverErr error
+	doPanic  bool
+	draft    studio.Draft
+}
+
+// theTraits is what the fake studio writes into every style sheet.
+const theTraits = "Slow folk rock, hushed male vocal, brushed drums, wide dry mix"
+
+func (f *fakeStudio) StyleSheet(_ context.Context, req studio.SheetRequest) (studio.Sheet, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.sheets = append(f.sheets, req)
+	sh := studio.Sheet{Name: req.Query, Summary: "Klingt ruhig und weit.", Traits: theTraits}
+	for _, r := range req.Results {
+		sh.Sources = append(sh.Sources, store.Source{Title: r.Title, URL: r.URL})
+	}
+	return sh, f.sheetErr
+}
+
+// CoverBrief answers a brief that names no base: saying which picture is changed is the caller's.
+func (f *fakeStudio) CoverBrief(_ context.Context, req studio.CoverBriefRequest) (api.CoverRequest, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.covers = append(f.covers, req)
+	out := api.CoverRequest{Summary: "Ein Bus im Regen.", Prompt: "35mm film photograph, a bus in the rain"}
+	if req.Lettering {
+		out.Lettering = req.Title
+	}
+	return out, f.coverErr
+}
+
+func (f *fakeStudio) coverBriefs() []studio.CoverBriefRequest {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.covers)
+}
+
+type painted struct {
+	songID string
+	req    api.CoverRequest
+}
+
+// fakePainter keeps what it was asked to paint. It adds no card: the tests that need a cover put one in the store.
+type fakePainter struct {
+	mu    sync.Mutex
+	calls []painted
+	err   error
+}
+
+func (f *fakePainter) Paint(_ context.Context, songID string, req api.CoverRequest) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, painted{songID, req})
+	return fmt.Sprintf("cover%d", len(f.calls)), f.err
+}
+
+func (f *fakePainter) Cancel(context.Context, string) error { return nil }
+
+func (f *fakePainter) paintings() []painted {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.calls)
+}
+
+// fakeSearcher finds the same pages for every query and keeps the queries.
+type fakeSearcher struct {
 	mu      sync.Mutex
-	drafts  []studio.DraftRequest
-	lyrics  []studio.LyricsRequest
-	styles  []studio.StyleRequest
-	names   []studio.NamesRequest
+	queries []string
+	found   []api.SearchResult
 	err     error
-	doPanic bool
-	draft   studio.Draft
+}
+
+func (f *fakeSearcher) Search(_ context.Context, query string) ([]api.SearchResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.queries = append(f.queries, query)
+	return slices.Clone(f.found), f.err
+}
+
+func (f *fakeSearcher) asked() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.queries)
 }
 
 var theDraft = studio.Draft{
@@ -234,20 +319,50 @@ type env struct {
 	studio *fakeStudio
 	rec    *fakeRecorder
 	note   *fakeNotifier
+	// paint and search are nil in an app without an image service and without a web search.
+	paint  *fakePainter
+	search *fakeSearcher
 	chat   *Chat
 }
 
+// newEnv is an app without an image service and without a web search.
 func newEnv(t *testing.T, fn func(context.Context, llmwire.ChatRequest) (*llmwire.ChatResponse, error)) *env {
+	t.Helper()
+	return newEnvWith(t, fn, nil, nil)
+}
+
+// newFullEnv is an app that can paint covers and search the web.
+func newFullEnv(t *testing.T, fn func(context.Context, llmwire.ChatRequest) (*llmwire.ChatResponse, error)) *env {
+	t.Helper()
+	return newEnvWith(t, fn, &fakePainter{}, &fakeSearcher{found: []api.SearchResult{
+		{Title: "Seite eins", URL: "https://example.org/1", Content: "ruhig"},
+		{Title: "Seite zwei", URL: "https://example.org/2", Content: "weit"},
+		{Title: "Seite drei", URL: "https://example.org/3", Content: "warm"},
+		{Title: "Seite vier", URL: "https://example.org/4", Content: "trocken"},
+		{Title: "Seite fünf", URL: "https://example.org/5", Content: "langsam"},
+	}})
+}
+
+func newEnvWith(t *testing.T, fn func(context.Context, llmwire.ChatRequest) (*llmwire.ChatResponse, error), paint *fakePainter, search *fakeSearcher) *env {
 	t.Helper()
 	db, err := store.Open(t.Context(), t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	e := &env{t: t, st: &runStore{Store: db}, llm: &fakeLLM{fn: fn}, studio: &fakeStudio{}, rec: &fakeRecorder{}, note: &fakeNotifier{}}
-	e.chat = New(Config{
+	e := &env{t: t, st: &runStore{Store: db}, llm: &fakeLLM{fn: fn}, studio: &fakeStudio{}, rec: &fakeRecorder{}, note: &fakeNotifier{},
+		paint: paint, search: search}
+	cfg := Config{
 		Store: e.st, Studio: e.studio, Recorder: e.rec, Notifier: e.note, LLM: e.llm, Model: "glm-5.3-flash",
 		Log: slog.New(slog.DiscardHandler),
-	})
+	}
+	// A nil *fakePainter in the interface would not be a nil Painter.
+	if paint != nil {
+		cfg.Painter = paint
+	}
+	if search != nil {
+		cfg.Searcher = search
+	}
+	e.chat = New(cfg)
 	t.Cleanup(func() {
 		// The test is over: whatever still runs is stopped, not waited for.
 		ctx, cancel := context.WithCancel(context.Background())
@@ -648,8 +763,8 @@ func TestToolSchemas(t *testing.T) {
 			}
 		}
 	}
-	if len(seen) != 9 {
-		t.Errorf("%d functions checked, want all 9", len(seen))
+	if len(seen) != 13 {
+		t.Errorf("%d functions checked, want all 13", len(seen))
 	}
 	// The function without a required argument is the one that was sent with "required": null.
 	if raw, _ := json.Marshal(object(nil, map[string]any{})); strings.Contains(string(raw), "required") {
@@ -688,7 +803,7 @@ func TestManyFunctionsInOneTurn(t *testing.T) {
 		does(
 			call(toolSuggestNames, `{"what":"artist","instruction":"auf Englisch"}`),
 			call(toolSuggestNames, `{"what":"title"}`),
-			call(toolSuggestNames, `{"what":"album"}`),
+			call(toolSuggestNames, `{"what":"genre"}`),
 			call(toolSetTitle, `{"title":" Linie 31 "}`),
 			call(toolSetTitle, `{"title":" "}`),
 			call(toolSetArtist, `{"name":"Die Pendler"}`),
@@ -1368,7 +1483,7 @@ func TestStand(t *testing.T) {
 		},
 		Exclusions: []store.Exclusion{{Text: "kein Autotune", SongID: "s"}, {Text: "kein Banjo"}},
 	}
-	got := stand(th)
+	got := stand(th, around{})
 	for _, want := range []string{
 		"<song>\nTitle: Komm heim\nArtist: Die Pendler\n", "Text that counts: \n[Verse 1]\na\n",
 		"Newer text version: proposed, not taken over\n", "Style that counts: eher langsam\n",
@@ -1384,11 +1499,68 @@ func TestStand(t *testing.T) {
 		t.Errorf("a newer style where there is none:\n%s", got)
 	}
 
-	got = stand(store.Thread{Song: store.Song{ID: "s"}, Lyrics: []store.Lyrics{{ID: "l1"}}})
-	for _, want := range []string{"Title: none yet", "Text that counts: none taken over yet", "Style that counts: none yet", "Recordings: none yet", "Never in this song: none yet"} {
+	got = stand(store.Thread{Song: store.Song{ID: "s"}, Lyrics: []store.Lyrics{{ID: "l1"}}}, around{})
+	for _, want := range []string{"Title: none yet", "Text that counts: none taken over yet", "Style that counts: none yet", "Recordings: none yet", "Never in this song: none yet",
+		"Album: none yet\n", "Cover: none yet\n"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("stand lacks %q:\n%s", want, got)
 		}
+	}
+	for _, not := range []string{"Artist's profile", "Style sheets", "Saved style sheets", "Newer cover"} {
+		if strings.Contains(got, not) {
+			t.Errorf("stand says %q where there is none:\n%s", not, got)
+		}
+	}
+}
+
+func TestStand_coverSheetsAndArtist(t *testing.T) {
+	song := store.Song{ID: "s", Title: "Linie 31", Artist: "Die Pendler", Album: "Erste Platte", CoverID: "c1"}
+	th := store.Thread{
+		Song: song,
+		Covers: []store.Cover{
+			{ID: "c0", Status: store.CoverFailed},
+			{ID: "c1", Status: store.CoverDone, Summary: "Ein Bus im Regen.", Lettering: "Komm heim"},
+			{ID: "c2", Status: store.CoverDone, Summary: "Eine Haltestelle."},
+			{ID: "c3", Status: store.CoverCancelled},
+		},
+		Sheets: []store.Sheet{{ID: "sh1", Name: "Nachtzug nach Chur"}},
+	}
+	ar := around{
+		artist: store.Artist{Sound: "Rauer Gesang,\nviel Gitarre.", Look: strings.Repeat("blau ", 60), Proven: "Refrain mit Chor"},
+		saved:  []store.Sheet{{ID: "sh9", Name: "Mein Sommerstil", Traits: "must not be shown"}},
+	}
+	got := stand(th, ar)
+	for _, want := range []string{
+		"Album: Erste Platte\n",
+		"Artist's profile: sound: Rauer Gesang, viel Gitarre.; look: blau blau",
+		"…; has worked: Refrain mit Chor\n",
+		`Cover that counts: Ein Bus im Regen.; it spells "Komm heim", which is not the title` + "\n",
+		"Newer cover: proposed, not taken over: Eine Haltestelle.\n",
+		`Style sheets looked up here: "Nachtzug nach Chur" (sheet id sh1)` + "\n",
+		`Saved style sheets: "Mein Sommerstil"` + "\n",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("stand lacks %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "must not be shown") || strings.Contains(got, "lyrics:") {
+		t.Errorf("stand shows a saved sheet's traits or an empty part of the profile:\n%s", got)
+	}
+
+	// The title and the lettering agree but for case; a cover in the making is said to be.
+	th.Song.Title = "KOMM HEIM"
+	th.Covers = append(th.Covers, store.Cover{ID: "c4", Status: store.CoverRunning})
+	got = stand(th, around{})
+	if !strings.Contains(got, `it spells "Komm heim"`+"\n") || !strings.Contains(got, "Newer cover: being made\n") {
+		t.Errorf("stand:\n%s", got)
+	}
+	th.Song.CoverID = ""
+	if got = stand(th, around{}); !strings.Contains(got, "Cover: being made\n") {
+		t.Errorf("stand:\n%s", got)
+	}
+	th.Covers = th.Covers[:3]
+	if got = stand(th, around{}); !strings.Contains(got, "Cover: none taken over yet\n") {
+		t.Errorf("stand:\n%s", got)
 	}
 }
 
