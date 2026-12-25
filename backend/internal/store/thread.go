@@ -268,7 +268,7 @@ func (s *Store) Thread(ctx context.Context, songID string) (Thread, error) {
 		return Thread{}, err
 	}
 	if th.Lyrics, err = collect(ctx, s.db, scanLyrics,
-		`SELECT id, song_id, body, language, created_at FROM lyrics WHERE song_id = ? ORDER BY created_at, rowid`, songID); err != nil {
+		`SELECT `+lyricsColumns+` FROM lyrics WHERE song_id = ? ORDER BY created_at, rowid`, songID); err != nil {
 		return Thread{}, err
 	}
 	if th.Styles, err = collect(ctx, s.db, scanStyle,

@@ -72,6 +72,7 @@ Go types:
 | --- | --- | --- | --- | --- |
 | `id` | TEXT | no |  | 1 |
 | `song_id` | TEXT | no |  |  |
+| `base_id` | TEXT | no | `''` |  |
 | `body` | TEXT | no |  |  |
 | `language` | TEXT | no | `''` |  |
 | `created_at` | INTEGER | no |  |  |
@@ -237,6 +238,7 @@ In `internal/store`. Thread is a song with everything its page shows.
 | `Styles` | `[]Style` |  |
 | `Recordings` | `[]Recording` |  |
 | `Exclusions` | `[]Exclusion` |  |
+| `Answering` | `bool` | Answering is true while an answer to the song's last message is being written or waits its turn. Not stored: the HTTP layer sets it from the conversation, so it is false again after a restart. |
 
 ## Diagram
 
@@ -266,6 +268,7 @@ erDiagram
     lyrics {
         TEXT id PK
         TEXT song_id FK
+        TEXT base_id
         TEXT body
         TEXT language
         INTEGER created_at

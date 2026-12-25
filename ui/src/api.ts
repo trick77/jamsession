@@ -17,6 +17,8 @@ export type Song = {
 export type Lyrics = {
   id: string;
   songId: string;
+  // The version this one was rewritten from, to show what changed; empty for a first draft.
+  baseId: string;
   // Section tags in square brackets on their own lines, sung lines between them.
   body: string;
   language: string;
@@ -80,7 +82,7 @@ export type ItemKind =
 // One entry of a thread. For "lyrics", "style" and "recording" ref names the row to show. data is JSON text:
 // "user" → {marks: Mark[]} or empty; "assistant" → {suggestions: string[]} (at most three next things to say) or
 // empty; "names" → {what: "title" | "artist", names: string[]};
-// "note" → {fix: string} (a message to send when the user accepts the proposed fix) or empty.
+// "note" → {fix: string, marks?: Mark[]} (the message to send when the user accepts the proposed fix) or empty.
 export type Item = {
   id: string;
   songId: string;
@@ -107,6 +109,8 @@ export type Thread = {
   styles: Style[];
   recordings: Recording[];
   exclusions: Exclusion[];
+  // True while an answer is being written or waits its turn.
+  answering: boolean;
 };
 
 export type Mark = {
@@ -214,9 +218,12 @@ export function use(songId: string, what: Use): Promise<Song> {
   return request<Song>("POST", `/api/songs/${songId}/use`, what);
 }
 
-// Stops the answer being written and the song's recordings.
-export function cancel(songId: string): Promise<void> {
-  return request<void>("POST", `/api/songs/${songId}/cancel`);
+// Stops the answer being written, or the song's recordings: never both.
+export function cancel(
+  songId: string,
+  what: "answer" | "recording",
+): Promise<void> {
+  return request<void>("POST", `/api/songs/${songId}/cancel`, { what });
 }
 
 export function rate(takeId: string, rating: -1 | 0 | 1): Promise<void> {
@@ -235,15 +242,31 @@ export function downloadUrl(takeId: string): string {
   return `/api/takes/${takeId}/download`;
 }
 
-// Calls onChanged whenever the song's thread should be read again, and once after every reconnect, since a change
-// may have been missed while the connection was down. Returns the function that stops watching.
+// How long to wait before opening a stream again that the browser gave up on.
+export const WATCH_RETRY_MS = 3000;
+
+// Calls onChanged whenever the song's thread should be read again, and on every (re)connect, the first included:
+// a change may have landed between reading the thread and the server subscribing the stream, or while the
+// connection was down. A browser reconnects by itself only after a network error; an answer that is not a 200
+// (a proxy's 502 while the app restarts) closes the stream for good, so it is opened again here. Returns the
+// function that stops watching.
 export function watch(songId: string, onChanged: () => void): () => void {
-  const source = new EventSource(`/api/songs/${songId}/events`);
-  let opened = false;
-  source.addEventListener("changed", onChanged);
-  source.addEventListener("open", () => {
-    if (opened) onChanged();
-    opened = true;
-  });
-  return () => source.close();
+  let source: EventSource | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let stopped = false;
+  const open = () => {
+    source = new EventSource(`/api/songs/${songId}/events`);
+    source.addEventListener("changed", onChanged);
+    source.addEventListener("open", onChanged);
+    source.addEventListener("error", () => {
+      if (stopped || source?.readyState !== EventSource.CLOSED) return;
+      timer = setTimeout(open, WATCH_RETRY_MS);
+    });
+  };
+  open();
+  return () => {
+    stopped = true;
+    clearTimeout(timer);
+    source?.close();
+  };
 }

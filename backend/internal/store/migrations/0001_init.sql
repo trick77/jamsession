@@ -22,6 +22,8 @@ CREATE TABLE songs (
 CREATE TABLE lyrics (
     id         TEXT PRIMARY KEY,
     song_id    TEXT NOT NULL REFERENCES songs(id) ON DELETE CASCADE,
+    -- The version this one was rewritten from; '' for a first draft.
+    base_id    TEXT NOT NULL DEFAULT '',
     body       TEXT NOT NULL,
     language   TEXT NOT NULL DEFAULT '',
     created_at INTEGER NOT NULL
