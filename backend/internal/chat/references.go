@@ -37,6 +37,13 @@ func (c *Chat) reference(ctx context.Context, songID, query string, song bool) (
 	// The model names what it described in its own spelling, and that may be kept under it already. A song it
 	// did not know is described as its artist: the song's wording must not lead there, or the song could never
 	// be looked up for itself.
+	//
+	// A guess stays under what was asked. A band the model does not know may come back as the genre it guesses
+	// at ("Indie Rock"): under that name the guess would become what the genre itself is kept as, or the band
+	// another name for a reference that is no guess.
+	if !written.Known && store.SheetKey(written.Name) != key && key != "" {
+		written.Name = query
+	}
 	canon := store.SheetKey(written.Name)
 	same := song == (written.Kind == store.SheetSong)
 	if canon != key {
@@ -108,6 +115,11 @@ func (c *Chat) ReadUp(ctx context.Context, id string) (store.Sheet, error) {
 	written, err := c.studio.StyleSheet(ctx, studio.SheetRequest{SongID: sh.SongID, Query: sh.Name, Results: results})
 	if err != nil {
 		return store.Sheet{}, err
+	}
+	// A song the pages say too little about comes back described as its artist. Under the song's name that
+	// would be the artist's sound, kept for good: the reference stays as it was.
+	if sh.Kind != "" && written.Kind != "" && written.Kind != sh.Kind {
+		return store.Sheet{}, api.ErrNothingFound
 	}
 	if written.Kind != "" {
 		sh.Kind = written.Kind

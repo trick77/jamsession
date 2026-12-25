@@ -311,7 +311,7 @@ func checkLyrics(raw string, avoid []string) (string, error) {
 	if !hasSection(lyrics) {
 		return "", errors.New("the lyrics have no section tags; open every section with a tag such as [Verse 1] on its own line")
 	}
-	if utf8.RuneCountInString(lyrics) > Limit-captionFloor {
+	if !Recordable(lyrics) {
 		return "", ErrLyricsTooLong
 	}
 	return lyrics, nil

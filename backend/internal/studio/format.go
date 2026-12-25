@@ -29,6 +29,11 @@ const (
 // ErrLyricsTooLong says the lyrics leave no room for a caption within Limit. Lyrics are never cut to fit.
 var ErrLyricsTooLong = errors.New("studio: the lyrics are too long for one recording")
 
+// Recordable reports whether lyrics leave room for a caption beside them, so that they can be recorded at all.
+func Recordable(lyrics string) bool {
+	return utf8.RuneCountInString(lyrics) <= Limit-captionFloor
+}
+
 // Fit returns the caption as it may be sent with these lyrics: unchanged when both fit into Limit, else shortened
 // by whole phrases from its end. It fails with ErrLyricsTooLong when the lyrics leave too little room.
 func Fit(caption, lyrics string) (string, error) {

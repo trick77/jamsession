@@ -572,7 +572,8 @@ func (t *turn) lookUpStyle(query string, song bool) (string, error) {
 		return "", err
 	}
 	next := fmt.Sprintf("call %s with sheet %q", toolChangeStyle, sheet.ID)
-	if len(th.Styles) == 0 {
+	// A song that has its words from one that exists has a text and no style: that is not a song to write.
+	if len(th.Styles) == 0 && len(th.Lyrics) == 0 {
 		next = fmt.Sprintf("call %s with sheet %q", toolWriteSong, sheet.ID)
 	}
 	return fmt.Sprintf("How %q sounds is on a card: %s (sheet id %s).%s Nothing about the song has changed yet: now %s.",

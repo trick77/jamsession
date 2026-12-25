@@ -45,6 +45,10 @@ func TestLookUpLyrics(t *testing.T) {
 	if len(th.Lyrics) != 1 || th.Lyrics[0].Body != theWords || th.Lyrics[0].Language != "de" || th.Song.LyricsID != th.Lyrics[0].ID {
 		t.Errorf("lyrics %+v, song %+v, want the words as the text that counts", th.Lyrics, th.Song)
 	}
+	// Until it gets a name of its own, the song goes under the one its words are from.
+	if th.Song.Title != "Nachtzug nach Chur" {
+		t.Errorf("title %q, want the name of the song the words are from", th.Song.Title)
+	}
 	all, err := e.st.Sheets(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -138,6 +142,44 @@ func TestLookUpLyrics_oneReferencePerSong(t *testing.T) {
 			}
 		}
 	})
+}
+
+// Words too long for one recording are shown and kept, but do not become the text that counts: beside them no
+// style could be written and nothing recorded.
+func TestLookUpLyrics_tooLongToRecord(t *testing.T) {
+	e := newFullEnv(t, script(lyricLookUp(aSong), says("Der Text ist zu lang.")))
+	e.studio.wordsBody = "[Verse 1]\n" + strings.Repeat("la la la la\n", 400)
+	s := e.song()
+	e.say(s.ID, "Nimm den Text vom Nachtzug")
+	th := e.answered(s.ID, store.ItemAssistant, 1)
+	if got, want := kinds(th), "user lyrics assistant"; got != want {
+		t.Fatalf("thread %q, want %q", got, want)
+	}
+	if len(th.Lyrics) != 1 || th.Song.LyricsID != "" {
+		t.Errorf("lyrics %d, song %+v, want the words on a card and not counting", len(th.Lyrics), th.Song)
+	}
+	if res := toolResults(e.llm.requests()[1]); len(res) != 1 || !strings.Contains(res[0], "too long to be recorded") ||
+		!strings.Contains(res[0], "do NOT count") || !strings.Contains(res[0], toolChangeLyrics) {
+		t.Errorf("result %q", res)
+	}
+	if all, _ := e.st.Sheets(t.Context()); len(all) != 1 || all[0].Lyrics == "" {
+		t.Errorf("references %d, want the words kept all the same", len(all))
+	}
+}
+
+// After the words of a song that exists, a model for the sound leads to a style for them, not to a new song.
+func TestLookUpStyle_afterWordsThatExist(t *testing.T) {
+	e := newFullEnv(t, script(
+		does(call(toolLookUpLyrics, `{"query":"`+aSong+`"}`), call(toolLookUpStyle, `{"query":"Die Wartenden"}`)),
+		says("Da."),
+	))
+	s := e.song()
+	e.say(s.ID, "Nimm den Text vom Nachtzug, klingt wie Die Wartenden")
+	e.answered(s.ID, store.ItemAssistant, 1)
+	res := toolResults(e.llm.requests()[1])
+	if len(res) != 2 || !strings.Contains(res[1], "now call "+toolChangeStyle+" with sheet") || strings.Contains(res[1], toolWriteSong) {
+		t.Errorf("results %q, want the look-up to lead to %s", res, toolChangeStyle)
+	}
 }
 
 func TestLookUpLyrics_notToBeHad(t *testing.T) {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -15,6 +16,37 @@ func SheetKey(name string) string {
 	return strings.Join(strings.FieldsFunc(strings.ToLower(name), func(r rune) bool {
 		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
 	}), " ")
+}
+
+// keySheets gives every reference the key its name has. The migration that added the column could only lowercase
+// ASCII and trim: a reference from before it ("Synth-Pop", "Die Ärzte") would never be found again.
+func (s *Store) keySheets(ctx context.Context) error {
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		rows, err := tx.QueryContext(ctx, `SELECT id, name, key FROM sheets`)
+		if err != nil {
+			return err
+		}
+		wrong := map[string]string{}
+		for rows.Next() {
+			var id, name, key string
+			if err := rows.Scan(&id, &name, &key); err != nil {
+				_ = rows.Close()
+				return err
+			}
+			if want := SheetKey(name); want != key {
+				wrong[id] = want
+			}
+		}
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+			return err
+		}
+		for id, key := range wrong {
+			if _, err := tx.ExecContext(ctx, `UPDATE sheets SET key = ? WHERE id = ?`, key, id); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 func scanSheet(rows *sql.Rows) (Sheet, error) {

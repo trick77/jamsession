@@ -101,6 +101,42 @@ func TestSheets(t *testing.T) {
 }
 
 // A reference is found again by any wording that led to it, and the one used last wins.
+// A reference from before keys were kept got its key from the migration, which can only lowercase ASCII and trim.
+// Opening the store gives it the key its name has, or it would be looked up anew and stored twice.
+func TestOpen_keysOldSheets(t *testing.T) {
+	dir := t.TempDir()
+	ctx := t.Context()
+	s, err := Open(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := map[string]string{}
+	for _, name := range []string{"Synth-Pop", "Die Ärzte", "Bossa"} {
+		sh := must[Sheet](t)(s.AddSheet(ctx, Sheet{Name: name, Summary: "x", Traits: "y"}))
+		ids[name] = sh.ID
+		if _, err := s.db.ExecContext(ctx, `UPDATE sheets SET key = lower(trim(name)) WHERE id = ?`, sh.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, ok, _ := s.FindSheet(ctx, SheetKey("Die Ärzte")); ok {
+		t.Fatal("the migration's key already finds it: the test proves nothing")
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err = Open(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	for name, id := range ids {
+		got, ok, err := s.FindSheet(ctx, SheetKey(name))
+		if err != nil || !ok || got.ID != id {
+			t.Errorf("FindSheet(%q) = %+v, %v, %v, want the sheet from before", name, got, ok, err)
+		}
+	}
+}
+
 func TestSheets_foundAgain(t *testing.T) {
 	s := open(t)
 	clock(s)

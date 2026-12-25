@@ -244,6 +244,34 @@ func TestLookUpStyle_aGuessIsSaid(t *testing.T) {
 	}
 }
 
+// A band the model does not know may come back as the genre it guesses at. The guess stays under the band's name:
+// it neither becomes what the genre is kept as, nor the band another name for a genre that is known.
+func TestLookUpStyle_aGuessStaysUnderWhatWasAsked(t *testing.T) {
+	for name, kept := range map[string]bool{"no such genre kept": false, "the genre is kept": true} {
+		t.Run(name, func(t *testing.T) {
+			e := newFullEnv(t, lookUps(`{"query":"Die Gleisarbeiter"}`))
+			e.studio.sheet = func(sh *studio.Sheet) { sh.Kind, sh.Name, sh.Known = store.SheetGenre, "Indie Rock", false }
+			var genre store.Sheet
+			if kept {
+				var err error
+				genre, err = e.st.AddSheet(t.Context(), store.Sheet{Kind: store.SheetGenre, Name: "Indie Rock", Summary: "Calm.", Traits: theTraits, Known: true})
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			s, _, _ := e.written()
+			e.say(s.ID, "wie die Gleisarbeiter")
+			th := e.answered(s.ID, store.ItemAssistant, 1)
+			if len(th.Sheets) != 1 || th.Sheets[0].Name != "Die Gleisarbeiter" || th.Sheets[0].Known || th.Sheets[0].ID == genre.ID {
+				t.Fatalf("sheets %+v, want the guess under the name asked for", th.Sheets)
+			}
+			if got, ok, _ := e.st.FindSheet(t.Context(), store.SheetKey("Indie Rock")); ok != kept || ok && (got.ID != genre.ID || len(got.Aliases) != 0) {
+				t.Errorf("under the genre's name: %+v, %v", got, ok)
+			}
+		})
+	}
+}
+
 func TestLookUpStyle_studioFails(t *testing.T) {
 	e := newFullEnv(t, script(does(call(toolLookUpStyle, `{"query":"Die Gleisarbeiter"}`))))
 	e.studio.sheetErr = errors.New("upstream down")
@@ -270,7 +298,7 @@ func TestReadUp(t *testing.T) {
 
 	t.Run("read from the pages found", func(t *testing.T) {
 		e := newFullEnv(t, script())
-		e.studio.sheet = func(sh *studio.Sheet) { sh.Kind, sh.Name, sh.Known = store.SheetArtist, "Another Name", false }
+		e.studio.sheet = func(sh *studio.Sheet) { sh.Kind, sh.Name, sh.Known = store.SheetSong, "Another Name", false }
 		sh := guess(e, store.SheetSong, "Nachtzug nach Chur by Die Gleisarbeiter")
 		got, err := e.chat.ReadUp(t.Context(), sh.ID)
 		if err != nil {
@@ -284,10 +312,24 @@ func TestReadUp(t *testing.T) {
 			t.Errorf("sheet requests %+v, want one with %d pages of each search", reqs, perSearch)
 		}
 		// Its name and key stay; what it says is new, and read from pages it is no guess.
-		if got.ID != sh.ID || got.Name != sh.Name || got.Key != sh.Key || got.Kind != store.SheetArtist || got.Summary != "Calm and wide." ||
+		if got.ID != sh.ID || got.Name != sh.Name || got.Key != sh.Key || got.Kind != store.SheetSong || got.Summary != "Calm and wide." ||
 			got.Traits != theTraits || !got.Known || len(got.Sources) != 2*perSearch ||
 			got.Sources[0] != (store.Source{Title: "Seite eins", URL: "https://example.org/1"}) {
 			t.Errorf("read up: %+v", got)
+		}
+	})
+
+	// Pages that say too little about a song make the model describe its artist. Under the song's name that would
+	// be kept as how the song sounds.
+	t.Run("a song does not become its artist", func(t *testing.T) {
+		e := newFullEnv(t, script())
+		e.studio.sheet = func(sh *studio.Sheet) { sh.Kind, sh.Name = store.SheetArtist, "Die Gleisarbeiter" }
+		sh := guess(e, store.SheetSong, "Nachtzug nach Chur by Die Gleisarbeiter")
+		if _, err := e.chat.ReadUp(t.Context(), sh.ID); !errors.Is(err, api.ErrNothingFound) {
+			t.Fatalf("ReadUp: %v, want ErrNothingFound", err)
+		}
+		if got, _ := e.st.Sheet(t.Context(), sh.ID); got.Kind != store.SheetSong || got.Summary != "Vague." || got.Known || len(got.Sources) != 0 {
+			t.Errorf("the reference changed: %+v", got)
 		}
 	})
 
