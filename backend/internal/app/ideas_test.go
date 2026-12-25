@@ -51,6 +51,10 @@ func TestIdeas(t *testing.T) {
 		t.Errorf("after 4: %#v, asked with %v", got, ideas.after)
 	}
 
+	// Another site's page must not have ideas written; the app's own page may.
+	r.want(r.do(http.MethodGet, "/api/ideas", nil, "Sec-Fetch-Site", "cross-site"), http.StatusForbidden)
+	r.want(r.do(http.MethodGet, "/api/ideas", nil, "Sec-Fetch-Site", "same-origin"), http.StatusOK)
+
 	for _, bad := range []string{"x", "-1", "1.5"} {
 		r.want(r.do(http.MethodGet, "/api/ideas?after="+bad, nil), http.StatusBadRequest)
 	}

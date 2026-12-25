@@ -547,6 +547,12 @@ func (a *App) status(w http.ResponseWriter, r *http.Request) {
 
 // ideas answers with the newest ideas at once, or with after={seq} once there are newer ones than that set.
 func (a *App) ideas(w http.ResponseWriter, r *http.Request) {
+	// Reading the ideas can have new ones written, which costs a model call: not for another site's page that a
+	// LAN user has open (an <img> is enough for a GET). A browser says where a request comes from.
+	if r.Header.Get("Sec-Fetch-Site") == "cross-site" {
+		httpx.WriteError(w, http.StatusForbidden, "not from another site")
+		return
+	}
 	var set api.IdeaSet
 	var err error
 	if raw := r.URL.Query().Get("after"); raw != "" {
