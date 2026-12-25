@@ -1,0 +1,23 @@
+[project]
+name = "align"
+version = "0.0.0"
+description = "Start time of every lyric line of a finished recording"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "av>=14",
+    "huggingface-hub>=0.30",
+    "mlx-whisper>=0.4",
+    "numpy>=2",
+    "torch>=2.5",
+    "torchaudio>=2.5",
+]
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[build-system]
+requires = ["uv_build>=0.9,<0.15"]
+build-backend = "uv_build"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
