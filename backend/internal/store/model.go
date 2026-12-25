@@ -174,7 +174,47 @@ type Recording struct {
 	Error      string    `json:"-"`
 	CreatedAt  time.Time `json:"createdAt"`
 	FinishedAt time.Time `json:"finishedAt"`
-	Takes      []Take    `json:"takes"`
+	// SourceTakeID and KeepSeconds make this a recording "from here on": its takes keep that much of the source
+	// take's beginning and record the rest again. Empty and 0 for a recording from scratch.
+	SourceTakeID string  `json:"sourceTakeId"`
+	KeepSeconds  float64 `json:"keepSeconds"`
+	Takes        []Take  `json:"takes"`
+}
+
+// How far the listening for a take's lines is.
+const (
+	AlignNone    = ""
+	AlignQueued  = "queued"
+	AlignRunning = "running"
+	AlignDone    = "done"
+	AlignFailed  = "failed"
+)
+
+// What the listening found for a line.
+const (
+	// LineSure is a line heard where it stands.
+	LineSure = "sure"
+	// LineUnsure is a line placed on weak evidence.
+	LineUnsure = "unsure"
+	// LineUnsung is a line the take does not sing; it has no time.
+	LineUnsung = "unsung"
+)
+
+// Line is one sung line of the text in a take.
+//
+// Table: -
+type Line struct {
+	// Index is the line's number in the text, counted from 0 over all its lines, headings and blank ones included.
+	Index int    `json:"index"`
+	Text  string `json:"text"`
+	// Section is the heading the line stands under ("Verse 1").
+	Section string `json:"section"`
+	// Backing is a line in parentheses, sung behind the lead.
+	Backing bool   `json:"backing"`
+	State   string `json:"state"`
+	// Start and End are seconds into the take; both 0 for an unsung line.
+	Start float64 `json:"start"`
+	End   float64 `json:"end"`
 }
 
 // Take statuses.
@@ -206,6 +246,13 @@ type Take struct {
 	Rating int `json:"rating"`
 	// Reason says in plain words why this take is shown first.
 	Reason string `json:"reason"`
+	// Align is how far the listening for the lines is; Lines its result, in the order of the text.
+	Align string `json:"align"`
+	Lines []Line `json:"lines"`
+	// Fidelity is the share of the text's lines the take sings, Extra the share of its sung words that are not in
+	// the text; both 0 to 1, -1 while unknown.
+	Fidelity float64 `json:"fidelity"`
+	Extra    float64 `json:"extra"`
 	// Audio is the file's name below the data directory; empty until it is fetched.
 	Audio     string    `json:"-"`
 	HasAudio  bool      `json:"hasAudio"`

@@ -164,6 +164,8 @@ Go types:
 | `error` | TEXT | no | `''` |  |
 | `created_at` | INTEGER | no |  |  |
 | `finished_at` | INTEGER | no | `0` |  |
+| `source_take_id` | TEXT | no | `''` |  |
+| `keep_seconds` | REAL | no | `0` |  |
 
 Foreign keys:
 
@@ -305,6 +307,10 @@ Go types:
 | `audio` | TEXT | no | `''` |  |
 | `error` | TEXT | no | `''` |  |
 | `created_at` | INTEGER | no |  |  |
+| `align` | TEXT | no | `''` |  |
+| `lines` | TEXT | no | `''` |  |
+| `fidelity` | REAL | no | `-1` |  |
+| `extra` | REAL | no | `-1` |  |
 
 Foreign keys:
 
@@ -320,6 +326,7 @@ Checks:
 
 - `CHECK (status IN ('queued', 'running', 'done', 'failed'))`
 - `CHECK (rating IN (-1, 0, 1))`
+- `CHECK (align IN ('', 'queued', 'running', 'done', 'failed'))`
 
 ## Types not stored as rows
 
@@ -332,6 +339,20 @@ In `internal/store`. ArtistPage is an artist with everything their page shows.
 | `Artist` | `Artist` |  |
 | `Albums` | `[]Album` |  |
 | `Songs` | `[]Song` |  |
+
+### store.Line
+
+In `internal/store`. Line is one sung line of the text in a take.
+
+| Field | Type | Doc |
+| --- | --- | --- |
+| `Index` | `int` | Index is the line's number in the text, counted from 0 over all its lines, headings and blank ones included. |
+| `Text` | `string` |  |
+| `Section` | `string` | Section is the heading the line stands under ("Verse 1"). |
+| `Backing` | `bool` | Backing is a line in parentheses, sung behind the lead. |
+| `State` | `string` |  |
+| `Start` | `float64` | Start and End are seconds into the take; both 0 for an unsung line. |
+| `End` | `float64` | see `Start` |
 
 ### store.Source
 
@@ -428,6 +449,8 @@ erDiagram
         TEXT error
         INTEGER created_at
         INTEGER finished_at
+        TEXT source_take_id
+        REAL keep_seconds
     }
     runs {
         TEXT id PK
@@ -492,6 +515,10 @@ erDiagram
         TEXT audio
         TEXT error
         INTEGER created_at
+        TEXT align
+        TEXT lines
+        REAL fidelity
+        REAL extra
     }
     albums }o--o| artists : "artist_id"
     covers }o--|| songs : "song_id"

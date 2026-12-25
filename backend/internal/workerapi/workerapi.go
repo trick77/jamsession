@@ -26,6 +26,65 @@ func StopPath(id string) string { return TakePath(id) + "/stop" }
 // AudioPath is the route of a take's MP3.
 func AudioPath(id string) string { return TakePath(id) + "/audio.mp3" }
 
+// LinesPath is the route that listens for a take's lines: POST with an AlignRequest answers an Alignment. The
+// call lasts as long as the listening does, minutes; the worker does one at a time and keeps nothing, so an
+// answer that got lost is asked for again.
+func LinesPath(id string) string { return TakePath(id) + "/lines" }
+
+// RetakePath is the route that records a take again from a point on: POST with a RetakeRequest answers a
+// RecordResponse with the new takes.
+func RetakePath(id string) string { return TakePath(id) + "/retake" }
+
+// AlignRequest asks where the lines of a text are sung in a take.
+type AlignRequest struct {
+	// Lyrics as the take was recorded from, headings included.
+	Lyrics string `json:"lyrics"`
+	// Language of the vocals as a code ("de").
+	Language string `json:"language"`
+}
+
+// Line states.
+const (
+	LineSure   = "sure"
+	LineUnsure = "unsure"
+	LineUnsung = "unsung"
+)
+
+// Alignment is what the listening found.
+type Alignment struct {
+	// Fidelity is the share of the text's lines that are sung, Extra the share of the sung words that are not in
+	// the text; both 0 to 1.
+	Fidelity float64 `json:"fidelity"`
+	Extra    float64 `json:"extra"`
+	Lines    []Line  `json:"lines"`
+}
+
+// Line is one sung line of the text.
+type Line struct {
+	// Index is the line's number in the lyrics, from 0, headings and blank lines counted.
+	Index   int    `json:"index"`
+	Text    string `json:"text"`
+	Section string `json:"section,omitempty"`
+	// Backing is a line in parentheses.
+	Backing bool   `json:"backing,omitempty"`
+	State   string `json:"state"`
+	// Start and End in seconds; left out for an unsung line.
+	Start float64 `json:"start,omitempty"`
+	End   float64 `json:"end,omitempty"`
+}
+
+// RetakeRequest asks for Count new takes that keep the first Seconds of a take and record the rest again.
+type RetakeRequest struct {
+	// Seconds of the take's beginning to keep; the music service rounds down to its own grid.
+	Seconds float64 `json:"seconds"`
+	// Seed of the first new take, the next ones count up from it; 0 draws one.
+	Seed int64 `json:"seed,omitempty"`
+	// Count is the number of takes, 1 to 8; 0 means 1.
+	Count int `json:"count,omitempty"`
+	// Key as in RecordRequest.
+	Key string `json:"key,omitempty"`
+}
+
 // Error is the body of a failed request.
 type Error struct {
 	Error string `json:"error"`
@@ -42,6 +101,8 @@ type Info struct {
 	Busy bool `json:"busy"`
 	// Model is the music model the service has loaded ("yue2", "flash").
 	Model string `json:"model"`
+	// Lines says whether the worker can listen for lines: the aligner is installed next to it.
+	Lines bool `json:"lines"`
 }
 
 // RecordRequest asks for Count takes of one song. Zero values leave a field to the music model.

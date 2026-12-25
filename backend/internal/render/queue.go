@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"time"
@@ -702,7 +703,7 @@ func (q *Queue) poll(ctx context.Context, log *slog.Logger, t store.Take) polled
 	}
 
 	changed := false
-	if t != old {
+	if !reflect.DeepEqual(t, old) {
 		sctx := ctx
 		if fetched != "" {
 			// The file is in place: a cancel or a shutdown arriving now must not leave it without the row that
