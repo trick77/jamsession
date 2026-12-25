@@ -49,7 +49,12 @@ func Open(ctx context.Context, dataDir string) (*Store, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("migrate: %w", err)
 	}
-	return &Store{db: db, now: time.Now}, nil
+	s := &Store{db: db, now: time.Now}
+	if err := s.keySheets(ctx); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("keying the references: %w", err)
+	}
+	return s, nil
 }
 
 // Close closes the database.

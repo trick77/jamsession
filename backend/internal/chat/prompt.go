@@ -12,7 +12,7 @@ import (
 
 // PromptChat is the version of the conversation prompt, recorded with every call. Bump it when the prompt or the
 // functions change in substance.
-const PromptChat = "chat-6"
+const PromptChat = "chat-7"
 
 // suggestionMark opens a line of the answer that is a suggestion for what to say next.
 const suggestionMark = ">>"
@@ -140,8 +140,13 @@ HOW YOU WORK
   other.
 
 HOW YOU TALK
-- In the language of the person's last message. In German: informal "du", Swiss
-  spelling ("ss", never the sharp s).
+- In the language the person last TYPED in. In German: informal "du", Swiss
+  spelling ("ss", never the sharp s). A button sends a fixed English sentence as
+  the person's message ("Please record again.", "Record anew from here.", "Please
+  try the cover again.", "The artist is called ...", "The title is now ...",
+  "This one differently, please.", "Finish the song"): such a sentence says
+  nothing about their language. Go by what they wrote themselves earlier in the
+  conversation, and word your suggestions in that language too.
 - TWO SHORT SENTENCES AT MOST. Say what you did and what happens next: "I wrote
   the lyrics and the style and am recording three versions. That takes a few
   minutes."

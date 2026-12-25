@@ -105,7 +105,7 @@ func (c *Chat) turn(ctx context.Context, songID string, j job) error {
 		return err
 	}
 	// A song with nothing written is heard first: the model is held to writing it.
-	blank := len(th.Lyrics) == 0 && len(th.Styles) == 0
+	begun := len(th.Lyrics) > 0 || len(th.Styles) > 0
 
 	msgs := append([]llmwire.Message{llmwire.System(system)}, history(th, j.item)...)
 	msgs = append(msgs, llmwire.User(lastMessage(th, ar, j)))
@@ -124,21 +124,26 @@ func (c *Chat) turn(ctx context.Context, songID string, j job) error {
 			// A model that cannot be held to one function is asked as it can be; write_song then runs anyway.
 			BestEffort: true,
 		}
-		if blank && round == 0 {
+		switch {
+		case begun:
+		case round == 0:
 			// Some function, not one by name: a song begins with write_song or, when the words of a song that
-			// exists are wanted, with look_up_lyrics.
+			// exists are wanted, with look_up_lyrics; an exclusion or a look-up of the sound may come before.
 			req.ToolChoice = llmwire.ToolChoice{Mode: llmwire.ToolChoiceRequired}
+		default:
+			// What came before is done and the song is still not begun: now it is written.
+			req.ToolChoice = llmwire.ToolChoice{Mode: llmwire.ToolChoiceFunction, Name: toolWriteSong}
 		}
 		resp, err := c.call(ctx, songID, req)
 		if err != nil {
 			return err
 		}
-		begins := slices.ContainsFunc(resp.ToolCalls, func(tc llmwire.ToolCall) bool {
+		begun = begun || slices.ContainsFunc(resp.ToolCalls, func(tc llmwire.ToolCall) bool {
 			return tc.Name == toolWriteSong || tc.Name == toolLookUpLyrics
 		})
-		if blank && round == 0 && !begins {
-			// The model asked back or did something else. The person hears a song first all the same; what the
-			// model said instead is not shown.
+		if !begun && (round > 0 || len(resp.ToolCalls) == 0) {
+			// The model asked back or keeps doing something else. The person hears a song first all the same;
+			// what the model said instead is not shown.
 			if _, err := t.writeSong(writeSongArgs{Idea: j.msg.Text}); err != nil {
 				return err
 			}

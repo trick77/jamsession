@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/trick77/toolkit/fal"
@@ -104,8 +105,21 @@ const pageChars = 20000
 // fetcher reads web pages as text.
 type fetcher struct{}
 
+// Fetch fails for a page with nothing to read. webfetch reports those as text with a nil error: an "<error>"
+// line where no article was found in the page, the raw body where it is not HTML. Taken for a page, either would
+// use up one of the few places a song's words are looked for in.
 func (fetcher) Fetch(ctx context.Context, url string) (string, error) {
-	return webfetch.Fetch(ctx, url, webfetch.Options{MaxLength: pageChars})
+	r, err := webfetch.FetchResult(ctx, url, webfetch.Options{MaxLength: pageChars})
+	if err != nil {
+		return "", err
+	}
+	if r.Raw {
+		return "", fmt.Errorf("%s is no page of text (%s)", url, r.ContentType)
+	}
+	if text := strings.TrimSpace(r.Text); strings.Contains(text, "\n<error>") && strings.HasSuffix(text, "</error>") {
+		return "", fmt.Errorf("%s could not be read as text", url)
+	}
+	return r.Text, nil
 }
 
 // searcher looks things up through Tavily.

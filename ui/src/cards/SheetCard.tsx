@@ -9,31 +9,30 @@ import { Card } from "./Card";
 // enough is the user's call, so the card says where it comes from and offers to search the web instead.
 export function SheetCard({ item }: { item: Item }) {
   const { thread, act } = useSong();
-  // The reference as it was when the search began: the search is over once the thread shows another, so the
-  // button stays held until what was found is on the card.
-  const [asked, setAsked] = useState<object | null>(null);
+  // True from the tap until the search has answered, whatever else changes the thread meanwhile.
+  const [searching, setSearching] = useState(false);
   const [problem, setProblem] = useState("");
   const sheet = thread.sheets.find((s) => s.id === item.ref);
   if (!sheet) return null;
   const sources = sheet.sources ?? [];
   const searched = sources.length > 0;
-  const searching = asked === sheet;
 
   function search(id: string) {
-    setAsked(sheet ?? null);
+    setSearching(true);
     setProblem("");
-    readUpSheet(id).then(
-      // The thread is read again: the card shows what the search made of the reference.
-      () => act(() => Promise.resolve()),
-      (err: unknown) => {
-        console.error(err);
-        setAsked(null);
-        const status = err instanceof ApiError ? err.status : 0;
-        if (status === 409) setProblem(copy.sheet.noSearch);
-        else if (status === 422) setProblem(copy.sheet.nothingFound);
-        else setProblem(copy.sheet.searchFailed);
-      },
-    );
+    readUpSheet(id)
+      .then(
+        // The thread is read again: the card shows what the search made of the reference.
+        () => act(() => Promise.resolve()),
+        (err: unknown) => {
+          console.error(err);
+          const status = err instanceof ApiError ? err.status : 0;
+          if (status === 409) setProblem(copy.sheet.noSearch);
+          else if (status === 422) setProblem(copy.sheet.nothingFound);
+          else setProblem(copy.sheet.searchFailed);
+        },
+      )
+      .finally(() => setSearching(false));
   }
 
   const pin = (

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/trick77/jamsession/backend/internal/api"
 	"github.com/trick77/jamsession/backend/internal/store"
@@ -93,6 +94,14 @@ func (c *Chat) words(ctx context.Context, songID, query string) (store.Sheet, er
 	return c.store.AddSheet(ctx, add)
 }
 
+// songOf is the song's own name in a reference's ("Autobahn by Kraftwerk" is "Autobahn").
+func songOf(name string) string {
+	if i := strings.LastIndex(name, " by "); i > 0 {
+		name = name[:i]
+	}
+	return strings.TrimSpace(name)
+}
+
 // lookUpLyrics puts the words of a song that exists on a card, as a version of this song's text. They count when
 // the song had no text that did.
 func (t *turn) lookUpLyrics(query string) (string, error) {
@@ -115,6 +124,22 @@ func (t *turn) lookUpLyrics(query string) (string, error) {
 	}
 	if err := t.card(store.ItemLyrics, lyrics.ID); err != nil {
 		return "", err
+	}
+	// A song that begins with these words goes under the name of the song they are from, until it gets its own.
+	if th.Song.Title == "" {
+		if title := songOf(sheet.Name); title != "" {
+			if err := t.c.store.SetTitle(t.ctx, t.songID, title); err != nil {
+				return "", err
+			}
+		}
+	}
+	// Words too long for one recording must not become the text that counts: no style could be written beside
+	// them and nothing recorded, and the song would be stuck.
+	if !studio.Recordable(sheet.Lyrics) {
+		return fmt.Sprintf(`The words of %q are on a card, but they are too long to be recorded in one piece, so they do NOT count. `+
+			`Tell the person, and shorten them with %s, base "latest" (for example: each chorus once, fewer verses), `+
+			`unless the person asked for something that a %s call of this answer does anyway.`,
+			sheet.Name, toolChangeLyrics, toolChangeLyrics), nil
 	}
 	if th.Song.LyricsID != "" {
 		return fmt.Sprintf(`The words of %q are on a card as a new text version. It does NOT count yet: the person takes it over `+

@@ -116,6 +116,7 @@ type fakeStudio struct {
 	// wordsErr fails the request.
 	words     []studio.WordsRequest
 	wordsName string
+	wordsBody string // the words found, where not theWords
 	wordsErr  error
 }
 
@@ -156,7 +157,11 @@ func (f *fakeStudio) SongWords(_ context.Context, req studio.WordsRequest) (stud
 	if f.wordsName != "" {
 		name = f.wordsName
 	}
-	return studio.Words{Name: name, Lyrics: theWords, Language: "de", Source: req.Pages[0].URL}, nil
+	body := theWords
+	if f.wordsBody != "" {
+		body = f.wordsBody
+	}
+	return studio.Words{Name: name, Lyrics: body, Language: "de", Source: req.Pages[0].URL}, nil
 }
 
 func (f *fakeStudio) wordsRequests() []studio.WordsRequest {
@@ -1043,17 +1048,53 @@ func TestRefusalsOnASongWithNothing(t *testing.T) {
 	}
 }
 
+// What the model does before it begins the song is done, not thrown away: an exclusion said with the first
+// message holds for the song written right after. Then the model is held to writing it.
 func TestFirstTurn_modelDoesSomethingElse(t *testing.T) {
-	e := newEnv(t, script(does(call(toolSetTitle, `{"title":"Vorschnell"}`))))
-	s := e.song()
-	e.say(s.ID, "Etwas mit Regen")
-	th := e.answered(s.ID, store.ItemAssistant, 1)
-	if got, want := kinds(th), "user names lyrics style assistant"; got != want {
-		t.Fatalf("thread %q, want %q", got, want)
-	}
-	if th.Song.Title != "Komm heim" || len(e.rec.recordings()) != 1 || len(e.llm.requests()) != 1 {
-		t.Errorf("song %+v, recordings %d, model calls %d", th.Song, len(e.rec.recordings()), len(e.llm.requests()))
-	}
+	t.Run("then writes the song", func(t *testing.T) {
+		e := newEnv(t, script(
+			does(call(toolExclude, `{"text":"kein Autotune"}`)),
+			does(call(toolWriteSong, `{"idea":"Etwas mit Regen"}`)),
+			says("Text und Stil sind da."),
+		))
+		s := e.song()
+		e.say(s.ID, "Etwas mit Regen, kein Autotune")
+		th := e.answered(s.ID, store.ItemAssistant, 1)
+		reqs := e.llm.requests()
+		if len(reqs) != 3 || reqs[0].ToolChoice != (llmwire.ToolChoice{Mode: llmwire.ToolChoiceRequired}) ||
+			reqs[1].ToolChoice != (llmwire.ToolChoice{Mode: llmwire.ToolChoiceFunction, Name: toolWriteSong}) ||
+			reqs[2].ToolChoice.Mode != llmwire.ToolChoiceUnset {
+			t.Fatalf("model calls %d, held to: %+v", len(reqs), reqs)
+		}
+		if len(th.Exclusions) != 1 || len(e.studio.drafts) != 1 || !slices.Equal(e.studio.drafts[0].Exclusions, []string{"kein Autotune"}) {
+			t.Errorf("exclusions %+v, drafts %+v, want the song written knowing the exclusion", th.Exclusions, e.studio.drafts)
+		}
+	})
+
+	t.Run("and still does not write it", func(t *testing.T) {
+		e := newEnv(t, script(does(call(toolSetTitle, `{"title":"Vorschnell"}`)), says("Wie soll es klingen?")))
+		s := e.song()
+		e.say(s.ID, "Etwas mit Regen")
+		th := e.answered(s.ID, store.ItemAssistant, 1)
+		if got, want := kinds(th), "user names lyrics style assistant"; got != want {
+			t.Fatalf("thread %q, want %q", got, want)
+		}
+		// The title the model set stands: the song written after it keeps it.
+		if th.Song.Title != "Vorschnell" || len(e.rec.recordings()) != 1 || len(e.llm.requests()) != 2 ||
+			th.Items[len(th.Items)-1].Text != sayFirstSong {
+			t.Errorf("song %+v, recordings %d, model calls %d", th.Song, len(e.rec.recordings()), len(e.llm.requests()))
+		}
+	})
+
+	t.Run("asks back", func(t *testing.T) {
+		e := newEnv(t, script(says("Wie soll es klingen?")))
+		s := e.song()
+		e.say(s.ID, "Etwas mit Regen")
+		th := e.answered(s.ID, store.ItemAssistant, 1)
+		if len(e.studio.drafts) != 1 || len(e.llm.requests()) != 1 || th.Items[len(th.Items)-1].Text != sayFirstSong {
+			t.Errorf("drafts %d, model calls %d, thread %q", len(e.studio.drafts), len(e.llm.requests()), kinds(th))
+		}
+	})
 }
 
 func TestRecord_length(t *testing.T) {
