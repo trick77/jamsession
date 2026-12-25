@@ -2,7 +2,7 @@
 
 # Database schema
 
-12 tables; the diagram is at the end. Go types are the `model.go` structs whose rows they hold.
+13 tables; the diagram is at the end. Go types are the `model.go` structs whose rows they hold.
 
 ## albums
 
@@ -95,6 +95,18 @@ Go types:
 Foreign keys:
 
 - `song_id` → `songs` (`id`), on delete CASCADE
+
+## ideas
+
+Go types:
+
+- `store.Ideas` (internal/store): Ideas is one set of song ideas for the start page, each a sentence a song can begin from.
+
+| Column | Type | Null | Default | PK |
+| --- | --- | --- | --- | --- |
+| `seq` | INTEGER | no |  | 1 |
+| `texts` | TEXT | no |  |  |
+| `created_at` | INTEGER | no |  |  |
 
 ## items
 
@@ -422,6 +434,11 @@ erDiagram
         TEXT id PK
         TEXT song_id FK
         TEXT text
+        INTEGER created_at
+    }
+    ideas {
+        INTEGER seq PK
+        TEXT texts
         INTEGER created_at
     }
     items {

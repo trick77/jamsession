@@ -152,6 +152,16 @@ type Sheet struct {
 	CreatedAt time.Time `json:"createdAt"`
 }
 
+// Ideas is one set of song ideas for the start page, each a sentence a song can begin from.
+//
+// Table: ideas
+type Ideas struct {
+	// Seq counts the sets up: a later set has a higher one.
+	Seq       int64     `json:"seq"`
+	Texts     []string  `json:"ideas"`
+	CreatedAt time.Time `json:"createdAt"`
+}
+
 // Recording statuses.
 const (
 	RecordingQueued    = "queued"
