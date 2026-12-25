@@ -43,25 +43,42 @@ type fakeWorker struct {
 	// entered receives when a Record call arrives; with gate set the call then waits for it to close.
 	entered chan struct{}
 	gate    chan struct{}
+	// lose makes that many Record calls start their takes and then fail: the answer got lost on the way.
+	lose int
+	// cut makes that many Record calls start their takes and then wait until the caller gives up.
+	cut int
+	// byKey is the first answer to each request key: a repeated key starts nothing.
+	byKey map[string][]workerapi.Take
+	// recordCtx is, per answered Record call, whether its caller had given up by then.
+	recordCtx []error
 
-	takes     map[string]workerapi.Take
+	takes map[string]workerapi.Take
+	// takeErrs fail every poll of a take; takeSeq answers its next polls first, one entry each, nil for a poll
+	// that works.
 	takeErrs  map[string]error
+	takeSeq   map[string][]error
 	polls     map[string]int
 	audio     map[string][]byte
 	audioErrs map[string][]error
-	stops     []string
-	next      int
+	// audioCalls counts the downloads per take; onAudio is called at the start of each with that count.
+	audioCalls map[string]int
+	onAudio    func(id string, call int)
+	stops      []string
+	next       int
 }
 
 func newFakeWorker() *fakeWorker {
 	return &fakeWorker{
-		info:      workerapi.Info{Name: "mac", Ready: true, Model: "flash"},
-		entered:   make(chan struct{}, 16),
-		takes:     map[string]workerapi.Take{},
-		takeErrs:  map[string]error{},
-		polls:     map[string]int{},
-		audio:     map[string][]byte{},
-		audioErrs: map[string][]error{},
+		info:       workerapi.Info{Name: "mac", Ready: true, Model: "flash"},
+		entered:    make(chan struct{}, 16),
+		byKey:      map[string][]workerapi.Take{},
+		takes:      map[string]workerapi.Take{},
+		takeErrs:   map[string]error{},
+		takeSeq:    map[string][]error{},
+		polls:      map[string]int{},
+		audio:      map[string][]byte{},
+		audioErrs:  map[string][]error{},
+		audioCalls: map[string]int{},
 	}
 }
 
@@ -72,7 +89,7 @@ func (w *fakeWorker) Info(context.Context) (workerapi.Info, error) {
 	return w.info, w.infoErr
 }
 
-func (w *fakeWorker) Record(_ context.Context, req workerapi.RecordRequest) ([]workerapi.Take, error) {
+func (w *fakeWorker) Record(ctx context.Context, req workerapi.RecordRequest) ([]workerapi.Take, error) {
 	w.mu.Lock()
 	gate := w.gate
 	w.mu.Unlock()
@@ -80,29 +97,57 @@ func (w *fakeWorker) Record(_ context.Context, req workerapi.RecordRequest) ([]w
 	if gate != nil {
 		<-gate
 	}
+	out, cut, err := w.start(ctx, req)
+	if cut {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return out, err
+}
+
+// start is the worker's side of a Record call; cut says the caller is to wait in vain for the answer.
+func (w *fakeWorker) start(ctx context.Context, req workerapi.RecordRequest) (out []workerapi.Take, cut bool, err error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.records = append(w.records, req)
+	w.recordCtx = append(w.recordCtx, ctx.Err())
 	if len(w.recordErrs) > 0 {
 		err := w.recordErrs[0]
 		w.recordErrs = w.recordErrs[1:]
-		return nil, err
+		return nil, false, err
 	}
-	var out []workerapi.Take
-	for range req.Count - w.short {
-		w.next++
-		t := workerapi.Take{ID: fmt.Sprintf("w%d", w.next), Status: workerapi.StatusQueued, Seed: int64(1000 + w.next)}
-		w.takes[t.ID] = t
-		out = append(out, t)
+	out, seen := w.byKey[req.Key]
+	if !seen || req.Key == "" {
+		out = nil
+		for range req.Count - w.short {
+			w.next++
+			t := workerapi.Take{ID: fmt.Sprintf("w%d", w.next), Status: workerapi.StatusQueued, Seed: int64(1000 + w.next)}
+			w.takes[t.ID] = t
+			out = append(out, t)
+		}
+		w.byKey[req.Key] = out
 	}
-	return out, nil
+	switch {
+	case w.cut > 0:
+		w.cut--
+		return nil, true, nil
+	case w.lose > 0:
+		w.lose--
+		return nil, false, errors.New("connection reset by peer")
+	}
+	return out, false, nil
 }
 
 func (w *fakeWorker) Take(_ context.Context, id string) (workerapi.Take, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.polls[id]++
-	if err := w.takeErrs[id]; err != nil {
+	if seq := w.takeSeq[id]; len(seq) > 0 {
+		w.takeSeq[id] = seq[1:]
+		if seq[0] != nil {
+			return workerapi.Take{}, seq[0]
+		}
+	} else if err := w.takeErrs[id]; err != nil {
 		return workerapi.Take{}, err
 	}
 	t, ok := w.takes[id]
@@ -124,12 +169,17 @@ func (w *fakeWorker) Stop(_ context.Context, id string) (workerapi.Take, error) 
 
 func (w *fakeWorker) Audio(_ context.Context, id string, dst io.Writer) error {
 	w.mu.Lock()
+	w.audioCalls[id]++
+	call, hook := w.audioCalls[id], w.onAudio
 	var err error
 	if errs := w.audioErrs[id]; len(errs) > 0 {
 		err, w.audioErrs[id] = errs[0], errs[1:]
 	}
 	data, ok := w.audio[id]
 	w.mu.Unlock()
+	if hook != nil {
+		hook(id, call)
+	}
 	if err != nil {
 		// Half a file first: a failed download must leave nothing behind.
 		_, _ = dst.Write([]byte("half"))
@@ -180,6 +230,46 @@ func (w *fakeWorker) pollCount(id string) int {
 	return w.polls[id]
 }
 
+func (w *fakeWorker) audioCount(id string) int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.audioCalls[id]
+}
+
+// started are the ids of every take the worker ever began, sorted.
+func (w *fakeWorker) started() []string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	out := make([]string, 0, w.next)
+	for i := 1; i <= w.next; i++ {
+		out = append(out, fmt.Sprintf("w%d", i))
+	}
+	return out
+}
+
+// seqLeft is how many scripted polls of a take are still to come.
+func (w *fakeWorker) seqLeft(id string) int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return len(w.takeSeq[id])
+}
+
+// hookStore is the real store with a say in the update that stores a fetched take.
+type hookStore struct {
+	*store.Store
+	// audioUpdate is called with that update before it reaches the database; its error is the update's.
+	audioUpdate func(ctx context.Context, t store.Take) error
+}
+
+func (h *hookStore) UpdateTake(ctx context.Context, t store.Take) error {
+	if t.Audio != "" {
+		if err := h.audioUpdate(ctx, t); err != nil {
+			return err
+		}
+	}
+	return h.Store.UpdateTake(ctx, t)
+}
+
 func (w *fakeWorker) stopped() []string {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -213,9 +303,13 @@ func (c *counter) count(songID string) int {
 var fast = Options{PollInterval: time.Millisecond, RetryMin: time.Millisecond, RetryMax: 2 * time.Millisecond}
 
 type rig struct {
-	t    *testing.T
-	st   *store.Store
-	w    *fakeWorker
+	t  *testing.T
+	st *store.Store
+	// through is the store the queue gets when a test puts something before st; o its options. Both count for
+	// the queues built after they were set.
+	through Store
+	o       Options
+	w       *fakeWorker
 	n    *counter
 	dir  string
 	q    *Queue
@@ -233,14 +327,18 @@ func newRig(t *testing.T) *rig {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
-	r := &rig{t: t, st: st, w: newFakeWorker(), n: &counter{}, dir: dir}
+	r := &rig{t: t, st: st, o: fast, w: newFakeWorker(), n: &counter{}, dir: dir}
 	r.q = r.queue()
 	r.song, r.lyrics, r.style = r.newSong("Nachtzug")
 	return r
 }
 
 func (r *rig) queue() *Queue {
-	return New(r.st, r.w, r.n, r.dir, slog.New(slog.DiscardHandler), fast)
+	var st Store = r.st
+	if r.through != nil {
+		st = r.through
+	}
+	return New(st, r.w, r.n, r.dir, slog.New(slog.DiscardHandler), r.o)
 }
 
 func (r *rig) newSong(artist string) (store.Song, store.Lyrics, store.Style) {
@@ -265,14 +363,7 @@ func (r *rig) newSong(artist string) (store.Song, store.Lyrics, store.Style) {
 // run starts q's loop and returns what stops it and waits for its return.
 func (r *rig) run(q *Queue) (stop func()) {
 	r.t.Helper()
-	ctx, cancel := context.WithCancel(r.t.Context())
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		if err := q.Run(ctx); err != nil {
-			r.t.Errorf("Run: %v", err)
-		}
-	}()
+	cancel, done := r.start(q)
 	var once sync.Once
 	stop = func() {
 		once.Do(func() {
@@ -282,6 +373,21 @@ func (r *rig) run(q *Queue) (stop func()) {
 	}
 	r.t.Cleanup(stop)
 	return stop
+}
+
+// start starts q's loop and returns what tells it to stop, and what closes once it has.
+func (r *rig) start(q *Queue) (cancel context.CancelFunc, done <-chan struct{}) {
+	r.t.Helper()
+	ctx, cancel := context.WithCancel(r.t.Context())
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		if err := q.Run(ctx); err != nil {
+			r.t.Errorf("Run: %v", err)
+		}
+	}()
+	r.t.Cleanup(cancel)
+	return cancel, ended
 }
 
 func (r *rig) record(count int) string {
@@ -367,7 +473,7 @@ func TestRecord_ToDone(t *testing.T) {
 		t.Fatalf("worker ids %v, want %v", refs, want)
 	}
 	want := workerapi.RecordRequest{Caption: "warm folk, brushed drums", Lyrics: "[verse]\nDer Zug rollt an", Seconds: 180,
-		BPM: 96, Keyscale: "A minor", Beats: 4, Language: "de", Count: 2}
+		BPM: 96, Keyscale: "A minor", Beats: 4, Language: "de", Count: 2, Key: id + "/" + r.recording(id).Takes[0].ID}
 	if got := r.w.request(0); got != want {
 		t.Fatalf("asked the worker for %+v, want %+v", got, want)
 	}
@@ -522,16 +628,22 @@ func TestRecord_CaptionFallsBackToSummary(t *testing.T) {
 
 func TestWorkerNotReady_RetriedNotFailed(t *testing.T) {
 	r := newRig(t)
+	// A Mac that sleeps or loads is waited for however long it takes: more often than a failing one is asked.
+	r.o.MaxTries = 2
+	r.q = r.queue()
 	r.w.recordErrs = []error{
 		&StatusError{Code: 503, Message: "the music service is loading"},
 		errors.New("dial tcp: connect: no route to host"),
 		&StatusError{Code: 500},
+		&StatusError{Code: 503},
+		errors.New("dial tcp: connect: no route to host"),
+		&StatusError{Code: 503},
 	}
 	id := r.record(1)
 	r.run(r.q)
 	r.waitSent(id)
-	if n := r.w.recordCalls(); n != 4 {
-		t.Fatalf("record calls %d, want 3 refused and 1 taken", n)
+	if n := r.w.recordCalls(); n != 7 {
+		t.Fatalf("record calls %d, want 6 not taken and 1 taken", n)
 	}
 	if rec := r.recording(id); rec.Status != store.RecordingRunning || rec.Takes[0].Status == store.TakeFailed {
 		t.Fatalf("after the retries: %+v", rec)
@@ -566,6 +678,124 @@ func TestWorkerRefuses_Fails(t *testing.T) {
 	r.waitSent(next)
 	r.w.finish("w1", "audio")
 	r.waitStatus(next, store.RecordingDone)
+}
+
+func TestWorkerKeepsFailingTheRequest_GivenUp(t *testing.T) {
+	r := newRig(t)
+	for range 8 {
+		r.w.recordErrs = append(r.w.recordErrs, &StatusError{Code: 500, Message: "encoder crashed"})
+	}
+	id := r.record(2)
+	r.run(r.q)
+	rec := r.waitStatus(id, store.RecordingFailed)
+	if n := r.w.recordCalls(); n != 5 {
+		t.Fatalf("record calls %d, want the 5 tries of the default", n)
+	}
+	if !strings.Contains(rec.Error, "given up after 5 tries") || !strings.Contains(rec.Error, "encoder crashed") {
+		t.Errorf("recording error %q, want the tries and the worker's reason", rec.Error)
+	}
+	for _, take := range rec.Takes {
+		if take.Status != store.TakeFailed || take.WorkerRef != "" {
+			t.Errorf("take %+v, want failed and never sent", take)
+		}
+	}
+
+	// The recording behind it gets its turn, and its own tries: three failures are left for it.
+	next := r.record(1)
+	r.waitSent(next)
+	if n := r.w.recordCalls(); n != 9 {
+		t.Fatalf("record calls %d, want 9: 3 more failures, then taken", n)
+	}
+	r.w.finish("w1", "audio")
+	r.waitStatus(next, store.RecordingDone)
+}
+
+func TestRecordAnswerLost_NotRecordedTwice(t *testing.T) {
+	r := newRig(t)
+	r.w.lose = 1
+	id := r.record(2)
+	r.run(r.q)
+	refs := r.waitSent(id)
+	if want := []string{"w1", "w2"}; !slices.Equal(refs, want) {
+		t.Fatalf("worker ids %v, want %v: the takes of the lost answer", refs, want)
+	}
+	if n := r.w.recordCalls(); n != 2 {
+		t.Fatalf("record calls %d, want 2", n)
+	}
+	if first, again := r.w.request(0), r.w.request(1); first.Key == "" || first != again {
+		t.Fatalf("asked again with %+v, want the first request %+v with its key", again, first)
+	}
+	if got, want := r.w.started(), []string{"w1", "w2"}; !slices.Equal(got, want) {
+		t.Fatalf("the worker started %v, want %v and nothing twice", got, want)
+	}
+	r.w.finish("w1", "one")
+	r.w.finish("w2", "two")
+	r.waitStatus(id, store.RecordingDone)
+}
+
+func TestShutdown_WhileTheWorkerIsAsked_KeepsTheIDs(t *testing.T) {
+	r := newRig(t)
+	// Must not run out here: the answer comes.
+	r.o.ShutdownGrace = time.Hour
+	r.q = r.queue()
+	r.w.gate = make(chan struct{})
+	id := r.record(2)
+	cancel, done := r.start(r.q)
+	waittest.Recv(t, "the record call", r.w.entered)
+
+	// The process is told to stop while the worker starts the takes; its answer arrives after that.
+	cancel()
+	close(r.w.gate)
+	waittest.Done(t, "Run returning", done)
+
+	r.w.mu.Lock()
+	gaveUp := slices.Clone(r.w.recordCtx)
+	r.w.mu.Unlock()
+	if len(gaveUp) != 1 || gaveUp[0] != nil {
+		t.Fatalf("the record call at its answer: %v, want one call still waited for", gaveUp)
+	}
+	rec := r.recording(id)
+	if rec.Status != store.RecordingRunning || rec.Takes[0].WorkerRef != "w1" || rec.Takes[1].WorkerRef != "w2" {
+		t.Fatalf("after the shutdown %+v, want it running with the worker's ids stored", rec)
+	}
+
+	// The next start follows those takes and asks for none.
+	r.q = r.queue()
+	r.run(r.q)
+	r.w.finish("w1", "one")
+	r.w.finish("w2", "two")
+	r.waitStatus(id, store.RecordingDone)
+	if n := r.w.recordCalls(); n != 1 {
+		t.Fatalf("record calls %d across the restart, want 1", n)
+	}
+}
+
+func TestShutdown_AnswerNeverComes_SameKeyAfterRestart(t *testing.T) {
+	r := newRig(t)
+	// Must run out: the worker took the request and never answers.
+	r.o.ShutdownGrace = time.Millisecond
+	r.q = r.queue()
+	r.w.cut = 1
+	id := r.record(2)
+	stop := r.run(r.q)
+	waittest.Recv(t, "the record call", r.w.entered)
+	stop() // fails the test as hung if the call outlives the grace
+
+	if rec := r.recording(id); rec.Status != store.RecordingRunning || rec.Takes[0].WorkerRef != "" {
+		t.Fatalf("after the shutdown %+v, want it running with nothing known of the takes", rec)
+	}
+	r.q = r.queue()
+	r.run(r.q)
+	refs := r.waitSent(id)
+	if want := []string{"w1", "w2"}; !slices.Equal(refs, want) {
+		t.Fatalf("worker ids %v, want %v: the takes the worker had started", refs, want)
+	}
+	if first, again := r.w.request(0), r.w.request(1); first.Key == "" || first.Key != again.Key {
+		t.Fatalf("keys %q and %q, want the same across the restart", first.Key, again.Key)
+	}
+	if got, want := r.w.started(), []string{"w1", "w2"}; !slices.Equal(got, want) {
+		t.Fatalf("the worker started %v, want %v and nothing twice", got, want)
+	}
 }
 
 func TestWorkerStartsFewerTakes(t *testing.T) {
@@ -648,6 +878,11 @@ func TestRestart_SendsOnlyWhatTheWorkerNeverGot(t *testing.T) {
 	}
 	if n, asked := r.w.recordCalls(), r.w.request(0).Count; n != 1 || asked != 2 {
 		t.Fatalf("record calls %d for %d takes, want 1 call for the 2 missing", n, asked)
+	}
+	// Named after the takes still missing, not the recording: the worker's answer to the first request, if it
+	// remembers one, lists other takes.
+	if got, want := r.w.request(0).Key, id+"/"+rec.Takes[1].ID; got != want {
+		t.Fatalf("key %q, want %q", got, want)
 	}
 	for _, ref := range refs {
 		r.w.finish(ref, ref)
@@ -834,15 +1069,21 @@ func TestSomeTakesFail(t *testing.T) {
 
 func TestAudio_RetriedUntilItArrives(t *testing.T) {
 	r := newRig(t)
+	// More failures than a take is given tries: a connection that breaks and a busy worker do not count.
+	r.o.MaxTries = 2
+	r.q = r.queue()
 	id := r.record(1)
 	r.run(r.q)
 	r.waitSent(id)
 	r.w.mu.Lock()
-	r.w.audioErrs["w1"] = []error{errors.New("connection reset"), &StatusError{Code: 503}}
+	r.w.audioErrs["w1"] = []error{errors.New("connection reset"), &StatusError{Code: 503}, errors.New("connection reset")}
 	r.w.mu.Unlock()
 	r.w.finish("w1", "whole file")
 
 	rec := r.waitStatus(id, store.RecordingDone)
+	if n := r.w.audioCount("w1"); n != 4 {
+		t.Fatalf("downloads %d, want 3 broken and 1 whole", n)
+	}
 	got, err := os.ReadFile(filepath.Join(r.dir, filepath.FromSlash(rec.Takes[0].Audio)))
 	if err != nil || string(got) != "whole file" {
 		t.Fatalf("file %q, %v; want the whole one", got, err)
@@ -853,23 +1094,204 @@ func TestAudio_RetriedUntilItArrives(t *testing.T) {
 }
 
 func TestWorkerAwayWhilePolling(t *testing.T) {
+	for name, away := range map[string]error{
+		"no answer": errors.New("no route to host"),
+		"503":       &StatusError{Code: 503, Message: "the music service is loading"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t)
+			r.o.MaxTries = 2
+			r.q = r.queue()
+			id := r.record(1)
+			r.run(r.q)
+			r.waitSent(id)
+			r.w.mu.Lock()
+			r.w.takeErrs["w1"] = away
+			r.w.mu.Unlock()
+			// More polls than a failing take is given tries.
+			polled := r.w.pollCount("w1")
+			waittest.For(t, "polls of a sleeping Mac", func() bool { return r.w.pollCount("w1") >= polled+6 })
+			if rec := r.recording(id); rec.Status != store.RecordingRunning || !open(rec.Takes[0]) {
+				t.Fatalf("recording while the Mac sleeps: %+v", rec)
+			}
+			r.w.mu.Lock()
+			delete(r.w.takeErrs, "w1")
+			r.w.mu.Unlock()
+			r.w.finish("w1", "audio")
+			r.waitStatus(id, store.RecordingDone)
+		})
+	}
+}
+
+func TestTakeKeepsFailing_GivenUp(t *testing.T) {
 	r := newRig(t)
+	// The first take the worker starts: it answers every question about it with an error of its own.
+	r.w.takeErrs["w1"] = &StatusError{Code: 500, Message: "encoder crashed"}
+	id := r.record(2)
+	next := r.record(1)
+	r.run(r.q)
+	r.waitSent(id)
+	waittest.For(t, "the take given up", func() bool { return r.recording(id).Takes[0].Status == store.TakeFailed })
+	take := r.recording(id).Takes[0]
+	if !strings.Contains(take.Error, "given up after 5 tries") || !strings.Contains(take.Error, "encoder crashed") {
+		t.Errorf("take error %q, want the tries and the worker's reason", take.Error)
+	}
+	if n := r.w.pollCount("w1"); n != 5 {
+		t.Fatalf("polls of the failing take %d, want the 5 tries of the default", n)
+	}
+	// It may still be recording, and nobody follows it any more.
+	if got, want := r.w.stopped(), []string{"w1"}; !slices.Equal(got, want) {
+		t.Fatalf("stopped %v, want %v", got, want)
+	}
+
+	// Its sibling is not held up by it, nor is the recording behind them.
+	r.w.finish("w2", "audio")
+	rec := r.waitStatus(id, store.RecordingDone)
+	if rec.Takes[1].Status != store.TakeDone {
+		t.Fatalf("the other take %+v, want done", rec.Takes[1])
+	}
+	r.waitSent(next)
+	r.w.finish("w3", "audio")
+	r.waitStatus(next, store.RecordingDone)
+	if n := r.w.pollCount("w1"); n != 5 {
+		t.Fatalf("polls of the given-up take %d, want it left alone after 5", n)
+	}
+}
+
+func TestTakeFailures_CountOnlyInARow(t *testing.T) {
+	r := newRig(t)
+	fail := &StatusError{Code: 502}
+	// One short of the limit, twice, with an answer and a sleeping Mac between: never five in a row.
+	r.w.takeSeq["w1"] = []error{fail, fail, fail, fail, nil, fail, fail, errors.New("no route to host"), fail, fail, nil}
 	id := r.record(1)
 	r.run(r.q)
 	r.waitSent(id)
-	r.w.mu.Lock()
-	r.w.takeErrs["w1"] = errors.New("no route to host")
-	r.w.mu.Unlock()
-	polled := r.w.pollCount("w1")
-	waittest.For(t, "polls of a sleeping Mac", func() bool { return r.w.pollCount("w1") >= polled+3 })
+	waittest.For(t, "the scripted polls", func() bool { return r.w.seqLeft("w1") == 0 })
 	if rec := r.recording(id); rec.Status != store.RecordingRunning || !open(rec.Takes[0]) {
-		t.Fatalf("recording while the Mac sleeps: %+v", rec)
+		t.Fatalf("after failures that never were %d in a row: %+v", r.q.o.MaxTries, rec)
 	}
-	r.w.mu.Lock()
-	delete(r.w.takeErrs, "w1")
-	r.w.mu.Unlock()
 	r.w.finish("w1", "audio")
 	r.waitStatus(id, store.RecordingDone)
+	if got := r.w.stopped(); len(got) != 0 {
+		t.Fatalf("stopped %v, want nothing", got)
+	}
+}
+
+func TestAudioKeepsFailing_GivenUp(t *testing.T) {
+	for name, tc := range map[string]struct {
+		// prepare makes the download fail; downloads is how often the worker is then asked for the file.
+		prepare   func(t *testing.T, r *rig)
+		downloads int
+		reason    string
+	}{
+		"the worker fails it": {func(_ *testing.T, r *rig) {
+			for range 8 {
+				r.w.audioErrs["w1"] = append(r.w.audioErrs["w1"], &StatusError{Code: 500, Message: "encoder crashed"})
+			}
+		}, 5, "encoder crashed"},
+		// A file where the takes' directory belongs: nothing can be written, as on a full disk.
+		"no room here": {func(t *testing.T, r *rig) {
+			if err := os.WriteFile(filepath.Join(r.dir, "audio"), []byte("in the way"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}, 0, "audio"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t)
+			tc.prepare(t, r)
+			id := r.record(1)
+			next := r.record(1)
+			r.run(r.q)
+			r.waitSent(id)
+			r.w.finish("w1", "whole file")
+
+			rec := r.waitStatus(id, store.RecordingFailed)
+			if !strings.Contains(rec.Error, "given up after 5 tries") || !strings.Contains(rec.Error, tc.reason) {
+				t.Errorf("recording error %q, want the tries and %q", rec.Error, tc.reason)
+			}
+			if n := r.w.audioCount("w1"); n != tc.downloads {
+				t.Fatalf("downloads %d, want %d", n, tc.downloads)
+			}
+			// The take is over at the worker: there is nothing to stop.
+			if got := r.w.stopped(); len(got) != 0 {
+				t.Fatalf("stopped %v, want nothing", got)
+			}
+			if parts, _ := filepath.Glob(filepath.Join(r.dir, "audio", "*")); len(parts) != 0 {
+				t.Fatalf("files left by the failed downloads: %v", parts)
+			}
+			// The queue is free again.
+			r.waitSent(next)
+		})
+	}
+}
+
+func TestFetchedTake_StoredThroughACancel(t *testing.T) {
+	r := newRig(t)
+	entered, release := make(chan struct{}, 4), make(chan struct{})
+	r.through = &hookStore{Store: r.st, audioUpdate: func(context.Context, store.Take) error {
+		entered <- struct{}{}
+		<-release
+		return nil
+	}}
+	r.q = r.queue()
+	id := r.record(1)
+	r.run(r.q)
+	r.waitSent(id)
+	r.w.finish("w1", "whole file")
+
+	// The file is in place and its row about to be written when the recording is cancelled.
+	waittest.Recv(t, "the fetched take being stored", entered)
+	if err := r.q.Cancel(t.Context(), r.song.ID); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+
+	var take store.Take
+	waittest.For(t, "the fetched take stored", func() bool {
+		take = r.recording(id).Takes[0]
+		return take.Audio != ""
+	})
+	got, err := os.ReadFile(filepath.Join(r.dir, filepath.FromSlash(take.Audio)))
+	if err != nil || string(got) != "whole file" {
+		t.Fatalf("file %q, %v; want the one its row names", got, err)
+	}
+	if rec := r.recording(id); rec.Status != store.RecordingCancelled {
+		t.Fatalf("status %q, want cancelled", rec.Status)
+	}
+}
+
+func TestFetchedTake_FileRemovedWhenNotStored(t *testing.T) {
+	r := newRig(t)
+	var failed sync.Once
+	r.through = &hookStore{Store: r.st, audioUpdate: func(context.Context, store.Take) (err error) {
+		failed.Do(func() { err = errors.New("database is locked") })
+		return err
+	}}
+	r.q = r.queue()
+	id := r.record(1)
+	file := filepath.Join(r.dir, "audio", r.recording(id).Takes[0].ID+".mp3")
+	// What the second download finds of the first, whose take could not be stored.
+	left := make(chan error, 1)
+	r.w.onAudio = func(_ string, call int) {
+		if call == 2 {
+			_, err := os.Stat(file)
+			left <- err
+		}
+	}
+	r.run(r.q)
+	r.waitSent(id)
+	r.w.finish("w1", "whole file")
+
+	if err := waittest.Recv(t, "the second download", left); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the file no row names, at the next try: %v, want it gone", err)
+	}
+	rec := r.waitStatus(id, store.RecordingDone)
+	if got, err := os.ReadFile(file); err != nil || string(got) != "whole file" || rec.Takes[0].Audio == "" {
+		t.Fatalf("file %q, %v, take %+v; want it fetched again and stored", got, err, rec.Takes[0])
+	}
+	if n := r.w.audioCount("w1"); n != 2 {
+		t.Fatalf("downloads %d, want 2", n)
+	}
 }
 
 func TestSongDeletedWhileRecording(t *testing.T) {
@@ -877,8 +1299,13 @@ func TestSongDeletedWhileRecording(t *testing.T) {
 	id := r.record(1)
 	r.run(r.q)
 	r.waitSent(id)
+	// Deleted without a cancel: nobody stopped the take at the worker.
 	if err := r.st.DeleteSong(t.Context(), r.song.ID); err != nil {
 		t.Fatal(err)
+	}
+	waittest.For(t, "the orphaned take stopped", func() bool { return len(r.w.stopped()) >= 1 })
+	if got, want := r.w.stopped(), []string{"w1"}; !slices.Equal(got, want) {
+		t.Fatalf("stopped %v, want %v", got, want)
 	}
 	// The loop drops what is gone and takes the next recording.
 	other, lyrics, style := r.newSong("Other")

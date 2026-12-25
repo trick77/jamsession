@@ -35,13 +35,27 @@ func (e *StatusError) Error() string {
 
 // refused reports whether err is the worker saying no for good: a request it will never accept, a take it does
 // not know. Everything else (503, any other server error, no answer at all) may pass: the Mac sleeps, the music
-// service restarts.
+// service restarts. How long that is waited for is away's question.
 func refused(err error) bool {
 	var se *StatusError
 	if !errors.As(err, &se) {
 		return false
 	}
 	return se.Code >= 400 && se.Code < 500 && se.Code != http.StatusRequestTimeout && se.Code != http.StatusTooManyRequests
+}
+
+// away reports whether err is the worker not answering at all, or its 503: the Mac sleeps, the music service is
+// starting or busy. Only that is worth waiting for without end; any other answer may never get better.
+func away(err error) bool {
+	var le *localError
+	if errors.As(err, &le) {
+		return false
+	}
+	var se *StatusError
+	if !errors.As(err, &se) {
+		return true
+	}
+	return se.Code == http.StatusServiceUnavailable
 }
 
 // Client calls the worker over HTTP.

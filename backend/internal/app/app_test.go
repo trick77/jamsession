@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -35,12 +36,39 @@ type said struct {
 	msg  api.Message
 }
 
+// callLog is the order in which the fakes were asked to cancel.
+type callLog struct {
+	mu    sync.Mutex
+	calls []string
+}
+
+func (c *callLog) add(call string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.calls = append(c.calls, call)
+}
+
+func (c *callLog) all() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.calls)
+}
+
 // fakeTalker takes messages and answers nothing.
 type fakeTalker struct {
 	mu      sync.Mutex
 	err     error
 	said    []said
 	cancels []string
+	// answering are the songs an answer is being written for.
+	answering map[string]bool
+	log       *callLog
+}
+
+func (f *fakeTalker) Answering(songID string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.answering[songID]
 }
 
 func (f *fakeTalker) Say(_ context.Context, songID string, msg api.Message) error {
@@ -57,6 +85,7 @@ func (f *fakeTalker) Cancel(songID string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.cancels = append(f.cancels, songID)
+	f.log.add("answer " + songID)
 }
 
 type fakeRecorder struct {
@@ -64,6 +93,7 @@ type fakeRecorder struct {
 	err     error
 	cancels []string
 	status  api.Status
+	log     *callLog
 }
 
 func (f *fakeRecorder) Record(context.Context, string, string, string, int) (string, error) {
@@ -74,6 +104,7 @@ func (f *fakeRecorder) Cancel(_ context.Context, songID string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.cancels = append(f.cancels, songID)
+	f.log.add("recording " + songID)
 	return f.err
 }
 
@@ -123,6 +154,8 @@ type rig struct {
 	st      *store.Store
 	talker  *fakeTalker
 	rec     *fakeRecorder
+	// cancels is what the talker and the recorder were asked to stop, in order.
+	cancels *callLog
 	hub     *countingHub
 	tagger  *fakeTagger
 	dataDir string
@@ -138,7 +171,9 @@ func newRig(t *testing.T) *rig {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
-	r := &rig{t: t, st: st, talker: &fakeTalker{}, rec: &fakeRecorder{}, tagger: &fakeTagger{}, dataDir: dataDir,
+	log := &callLog{}
+	r := &rig{t: t, st: st, talker: &fakeTalker{answering: map[string]bool{}, log: log}, rec: &fakeRecorder{log: log},
+		tagger: &fakeTagger{}, dataDir: dataDir, cancels: log,
 		hub: &countingHub{Hub: events.New(), n: map[string]int{}}}
 	t.Cleanup(r.hub.Close)
 	static := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "shell") })
@@ -301,7 +336,7 @@ func TestStoreDown(t *testing.T) {
 		{http.MethodDelete, "/api/songs/" + s.ID, nil},
 		{http.MethodPost, "/api/songs/" + s.ID + "/messages", api.Message{Text: "hi"}},
 		{http.MethodPost, "/api/songs/" + s.ID + "/use", api.Use{Title: "x"}},
-		{http.MethodPost, "/api/songs/" + s.ID + "/cancel", nil},
+		{http.MethodPost, "/api/songs/" + s.ID + "/cancel", api.Cancel{What: api.CancelRecording}},
 		{http.MethodGet, "/api/songs/" + s.ID + "/events", nil},
 		{http.MethodPost, "/api/takes/" + s.rec.Takes[0].ID + "/rating", api.Rating{Rating: 1}},
 		{http.MethodGet, "/api/takes/" + s.rec.Takes[0].ID + "/audio", nil},
@@ -429,6 +464,21 @@ func TestThread(t *testing.T) {
 	if strings.Contains(w.Body.String(), ".mp3") {
 		t.Errorf("thread names the audio file: %s", w.Body.String())
 	}
+	if th.Answering || !strings.Contains(w.Body.String(), `"answering":false`) {
+		t.Errorf("answering without an answer being written: %s", w.Body.String())
+	}
+
+	// An answer in the making shows in the thread of its song alone.
+	other := r.newSong("B", "U")
+	r.talker.mu.Lock()
+	r.talker.answering[s.ID] = true
+	r.talker.mu.Unlock()
+	if th := decode[store.Thread](t, r.do(http.MethodGet, "/api/songs/"+s.ID, nil)); !th.Answering {
+		t.Error("the thread does not say that its answer is being written")
+	}
+	if th := decode[store.Thread](t, r.do(http.MethodGet, "/api/songs/"+other.ID, nil)); th.Answering {
+		t.Error("another song's thread claims an answer")
+	}
 	r.want(r.do(http.MethodGet, "/api/songs/nope", nil), http.StatusNotFound)
 }
 
@@ -450,8 +500,9 @@ func TestDeleteSong(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(r.dataDir, "audio", other.rec.Takes[0].ID+".mp3")); err != nil {
 		t.Fatalf("another song's audio: %v", err)
 	}
-	if len(r.rec.cancels) != 1 || r.rec.cancels[0] != s.ID || len(r.talker.cancels) != 1 || r.talker.cancels[0] != s.ID {
-		t.Fatalf("cancelled: recorder %v, talker %v; want the song at both", r.rec.cancels, r.talker.cancels)
+	// The answer first: its turn could still queue a recording after the recordings were stopped.
+	if got, want := r.cancels.all(), []string{"answer " + s.ID, "recording " + s.ID}; !slices.Equal(got, want) {
+		t.Fatalf("cancelled %v, want %v in that order", got, want)
 	}
 	if r.hub.count(s.ID) != 1 {
 		t.Errorf("notifications %d, want 1", r.hub.count(s.ID))
@@ -577,23 +628,45 @@ func TestUse(t *testing.T) {
 func TestCancel(t *testing.T) {
 	r := newRig(t)
 	s := r.newSong("A", "T")
-	w := r.do(http.MethodPost, "/api/songs/"+s.ID+"/cancel", nil)
+	path := "/api/songs/" + s.ID + "/cancel"
+
+	// Each stops only what it names.
+	w := r.do(http.MethodPost, path, api.Cancel{What: api.CancelAnswer})
 	if w.Code != http.StatusNoContent || w.Body.Len() != 0 {
 		t.Fatalf("status %d body %q, want a bare 204", w.Code, w.Body.String())
 	}
-	if len(r.rec.cancels) != 1 || r.rec.cancels[0] != s.ID || len(r.talker.cancels) != 1 || r.talker.cancels[0] != s.ID {
-		t.Fatalf("cancelled: recorder %v, talker %v; want the song at both", r.rec.cancels, r.talker.cancels)
+	if got, want := r.cancels.all(), []string{"answer " + s.ID}; !slices.Equal(got, want) {
+		t.Fatalf("cancelled %v, want %v: the recordings go on", got, want)
 	}
-	r.want(r.do(http.MethodPost, "/api/songs/nope/cancel", nil), http.StatusNotFound)
-	if len(r.rec.cancels) != 1 || len(r.talker.cancels) != 1 {
-		t.Fatal("an unknown song was cancelled")
+	w = r.do(http.MethodPost, path, api.Cancel{What: api.CancelRecording})
+	if w.Code != http.StatusNoContent || w.Body.Len() != 0 {
+		t.Fatalf("status %d body %q, want a bare 204", w.Code, w.Body.String())
 	}
+	settled := []string{"answer " + s.ID, "recording " + s.ID}
+	if got := r.cancels.all(); !slices.Equal(got, settled) {
+		t.Fatalf("cancelled %v, want %v: the answer goes on", got, settled)
+	}
+
+	for name, body := range map[string]any{
+		"nothing named": api.Cancel{},
+		"unknown":       api.Cancel{What: "everything"},
+		"no body":       "",
+		"not json":      "what=answer",
+	} {
+		if w := r.do(http.MethodPost, path, body); w.Code != http.StatusBadRequest {
+			t.Errorf("%s: status %d, want 400", name, w.Code)
+		}
+	}
+	r.want(r.do(http.MethodPost, "/api/songs/nope/cancel", api.Cancel{What: api.CancelAnswer}), http.StatusNotFound)
+	r.want(r.do(http.MethodPost, "/api/songs/nope/cancel", api.Cancel{What: api.CancelRecording}), http.StatusNotFound)
+	if got := r.cancels.all(); !slices.Equal(got, settled) {
+		t.Fatalf("refused requests cancelled something: %v, want %v", got, settled)
+	}
+
 	r.rec.err = errors.New("database is locked")
-	r.want(r.do(http.MethodPost, "/api/songs/"+s.ID+"/cancel", nil), http.StatusInternalServerError)
-	// The answer being written is stopped all the same.
-	if len(r.talker.cancels) != 2 {
-		t.Fatalf("talker cancelled %d times, want 2", len(r.talker.cancels))
-	}
+	r.want(r.do(http.MethodPost, path, api.Cancel{What: api.CancelRecording}), http.StatusInternalServerError)
+	// The recorder's trouble is not the answer's.
+	r.want(r.do(http.MethodPost, path, api.Cancel{What: api.CancelAnswer}), http.StatusNoContent)
 }
 
 // stream opens a song's event stream and returns its lines, and what ends it from the client's side.

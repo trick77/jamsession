@@ -160,6 +160,8 @@ func (a *App) thread(w http.ResponseWriter, r *http.Request) {
 		failed(w, r, err, "could not read the song")
 		return
 	}
+	// Not stored: an answer in the making lives in the conversation, and ends with the process.
+	th.Answering = a.Talker.Answering(th.Song.ID)
 	httpx.WriteJSON(w, http.StatusOK, th)
 }
 
@@ -170,11 +172,13 @@ func (a *App) deleteSong(w http.ResponseWriter, r *http.Request) {
 	}
 	// Once begun, a delete is seen through even if the client leaves: half of it is a song without its files.
 	ctx := context.WithoutCancel(r.Context())
+	// The answer first, and it has ended when Cancel returns: a turn still running could queue a recording after
+	// the recordings were stopped, for a song that is about to go.
+	a.Talker.Cancel(song.ID)
 	if err := a.Recorder.Cancel(ctx, song.ID); err != nil {
 		httpx.ServerError(w, r, err, "could not stop the song's recordings")
 		return
 	}
-	a.Talker.Cancel(song.ID)
 	// Listed before the rows go: afterwards nothing names the files.
 	files, err := a.Store.AudioFiles(ctx, song.ID)
 	if err != nil {
@@ -276,13 +280,24 @@ func (a *App) use(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, song)
 }
 
+// cancel stops one thing, the one the request names: the button that stops an answer must not take a recording of
+// several minutes with it, nor the other way round.
 func (a *App) cancel(w http.ResponseWriter, r *http.Request) {
+	var in api.Cancel
+	if !httpx.DecodeJSON(w, r, &in, maxBody) {
+		return
+	}
+	if in.What != api.CancelAnswer && in.What != api.CancelRecording {
+		httpx.WriteError(w, http.StatusBadRequest, "what is answer or recording")
+		return
+	}
 	song, ok := a.song(w, r)
 	if !ok {
 		return
 	}
-	a.Talker.Cancel(song.ID)
-	if err := a.Recorder.Cancel(context.WithoutCancel(r.Context()), song.ID); err != nil {
+	if in.What == api.CancelAnswer {
+		a.Talker.Cancel(song.ID)
+	} else if err := a.Recorder.Cancel(context.WithoutCancel(r.Context()), song.ID); err != nil {
 		httpx.ServerError(w, r, err, "could not stop the song's recordings")
 		return
 	}
