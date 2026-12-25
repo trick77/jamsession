@@ -41,16 +41,16 @@ function Entry({ item }: { item: Item }) {
   }
 }
 
-// The conversation in order. While the user's message is the last word, an answer is being written.
+// The conversation in order. Whether an answer is being written is the server's word: cards of the running turn
+// may already be there, and a user's message at the end may get no answer.
 export function ThreadView() {
   const { thread, act } = useSong();
-  const pending = thread.items.at(-1)?.kind === "user";
   return (
     <>
       {thread.items.map((item) => (
         <Entry key={item.id} item={item} />
       ))}
-      {pending && (
+      {thread.answering && (
         <div className="quiet">
           <span
             className="typing"
@@ -65,7 +65,7 @@ export function ThreadView() {
             type="button"
             className="ghost"
             aria-label={copy.thread.cancelAnswer}
-            onClick={() => act(() => cancel(thread.song.id))}
+            onClick={() => act(() => cancel(thread.song.id, "answer"))}
           >
             {copy.cancel}
           </button>

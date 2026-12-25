@@ -18,6 +18,7 @@ import {
 } from "../test/fakes";
 import {
   BODY_1,
+  BODY_2,
   item,
   lyrics,
   recording,
@@ -166,7 +167,20 @@ test("names for the artist are asked for in the conversation", async () => {
 
 test("lyrics: sections in German, Aktuell or Übernehmen, the changed line stands out", async () => {
   const held = thread({
-    items: [item("lyrics", { ref: "l1" }), item("lyrics", { ref: "l2" })],
+    lyrics: [
+      lyrics("l1", BODY_1),
+      lyrics("l2", BODY_2, "l1"),
+      // Rewritten from the first version, not from the one made just before it.
+      lyrics("l3", BODY_1.replace("Gleis sieben", "Gleis neun"), "l1"),
+      // Rewritten from a version the thread does not hold.
+      lyrics("l4", BODY_2, "gone"),
+    ],
+    items: [
+      item("lyrics", { ref: "l1" }),
+      item("lyrics", { ref: "l2" }),
+      item("lyrics", { ref: "l3" }),
+      item("lyrics", { ref: "l4" }),
+    ],
   });
   const { calls } = open(held, {
     "POST /api/songs/s1/use": (body) => {
@@ -174,9 +188,17 @@ test("lyrics: sections in German, Aktuell or Übernehmen, the changed line stand
       return held.song;
     },
   });
-  const [first, second] = await screen.findAllByRole("article", {
+  const [first, second, third, fourth] = await screen.findAllByRole("article", {
     name: "Text",
   });
+  // Against the version it names, one line is new; against the one before it, two would be.
+  expect(within(third).getByText("Fassung 3, 1 Zeile neu")).toBeVisible();
+  expect(third.querySelectorAll(".chg")).toHaveLength(1);
+  expect(
+    within(third).getByRole("button", { name: "Gleis neun, kurz nach elf" }),
+  ).toHaveClass("chg");
+  expect(within(fourth).getByText("Fassung 4, erster Entwurf")).toBeVisible();
+  expect(fourth.querySelectorAll(".chg")).toHaveLength(0);
   expect(within(first).getByText("Fassung 1, erster Entwurf")).toBeVisible();
   expect(within(first).getByText("Aktuell")).toBeInTheDocument();
   expect(within(first).getByText("Strophe 1")).toBeInTheDocument();
@@ -603,6 +625,10 @@ test("Fortschritt: the step in plain words, how far, which take, and a way out",
   await waitFor(() =>
     expect(callsTo(calls, "POST", "/api/songs/s1/cancel")).toHaveLength(1),
   );
+  // The recording is stopped, not an answer.
+  expect(callsTo(calls, "POST", "/api/songs/s1/cancel")[0].body).toEqual({
+    what: "recording",
+  });
 });
 
 test("Fortschritt says when the Mac sleeps, and when it is starting up", async () => {
@@ -708,7 +734,88 @@ test("a failed recording is a plain sentence with one way on, a cancelled one a 
   });
 });
 
-test("Hinweis: the problem, and one tap sends its fix", async () => {
+test("a recording that was stopped keeps what can already be heard", async () => {
+  open(
+    thread({
+      song: song({ takeId: "" }),
+      items: [
+        item("recording", { ref: "r1" }),
+        item("recording", { ref: "r2" }),
+      ],
+      recordings: [
+        // Stopped takes may still say they wait or run: the recording's state and the audio count.
+        recording({
+          status: "cancelled",
+          takes: [
+            take("t1", { reason: "singt den ganzen Text" }),
+            take("t2", { status: "running", stage: "music", hasAudio: false }),
+            take("t3", { status: "queued", hasAudio: false }),
+          ],
+        }),
+        recording({
+          id: "r2",
+          status: "failed",
+          takes: [
+            take("t4", { status: "failed", hasAudio: false }),
+            take("t5", { status: "running", seconds: 188 }),
+          ],
+        }),
+      ],
+    }),
+  );
+  const [cancelled, failed] = await screen.findAllByRole("article", {
+    name: "Aufnahme",
+  });
+  expect(screen.queryByRole("article", { name: "Fortschritt" })).toBeNull();
+  expect(screen.queryByText("Diese Aufnahme wurde abgebrochen.")).toBeNull();
+  expect(screen.queryByText("Die Aufnahme hat nicht geklappt.")).toBeNull();
+
+  expect(within(cancelled).getByText("1 von 3")).toBeInTheDocument();
+  expect(
+    within(cancelled).getByText("singt den ganzen Text"),
+  ).toBeInTheDocument();
+  expect(
+    within(cancelled).getByText("Der Rest wurde abgebrochen."),
+  ).toBeInTheDocument();
+  expect(
+    within(cancelled).getByRole("button", { name: "Aufnahme 1 abspielen" }),
+  ).toBeInTheDocument();
+  expect(
+    within(cancelled).getByRole("link", { name: "Herunterladen" }),
+  ).toHaveAttribute("href", "/api/takes/t1/download");
+  expect(
+    within(cancelled).getByRole("button", { name: "Übernehmen" }),
+  ).toBeInTheDocument();
+  // One take to hear: nothing behind a further tap.
+  expect(
+    within(cancelled).queryByRole("button", { name: /weitere anhören/ }),
+  ).toBeNull();
+
+  expect(within(failed).getByText("2 von 2")).toBeInTheDocument();
+  expect(
+    within(failed).getByText("Der Rest hat nicht geklappt."),
+  ).toBeInTheDocument();
+  expect(
+    within(failed).getByRole("button", { name: "Aufnahme 2 abspielen" }),
+  ).toBeInTheDocument();
+  // The Stand leads to the last card with something to hear.
+  const stand = screen.getByRole("navigation", { name: "Stand des Songs" });
+  expect(within(stand).getByRole("button", { name: /Aufnahme/ })).toBeEnabled();
+});
+
+test("a finished recording says nothing about a rest", async () => {
+  open(thread({ items: [item("recording", { ref: "r1" })] }));
+  const rec = await card("Aufnahme");
+  expect(within(rec).queryByText(/Der Rest/)).toBeNull();
+});
+
+test("Hinweis: the problem, and one tap sends its fix with the markers it is about", async () => {
+  const mark = {
+    kind: "line",
+    ref: "l1",
+    line: 7,
+    label: "Strophe 2, Zeile 3",
+  };
   const { calls } = open(
     thread({
       items: [
@@ -717,11 +824,15 @@ test("Hinweis: the problem, and one tap sends its fix", async () => {
           data: { fix: "Bitte Aufnahme 2 nochmal." },
         }),
         item("note", { text: "Der Titel ist sehr lang." }),
+        item("note", {
+          text: "Die Zeile liess sich nicht umschreiben.",
+          data: { fix: "Lieber ein See.", marks: [mark] },
+        }),
       ],
     }),
     { "POST /api/songs/s1/messages": () => undefined },
   );
-  const [withFix, without] = await screen.findAllByRole("article", {
+  const [withFix, without, withMarks] = await screen.findAllByRole("article", {
     name: "Hinweis",
   });
   expect(
@@ -738,6 +849,11 @@ test("Hinweis: the problem, and one tap sends its fix", async () => {
     text: "Bitte Aufnahme 2 nochmal.",
     marks: [],
   });
+  fireEvent.click(
+    within(withMarks).getByRole("button", { name: "Nochmal versuchen" }),
+  );
+  await waitFor(() => expect(said(calls)).toHaveLength(2));
+  expect(said(calls)[1]).toEqual({ text: "Lieber ein See.", marks: [mark] });
 });
 
 test("the last answer's suggestions can be tapped instead of typing", async () => {
@@ -764,9 +880,13 @@ test("the last answer's suggestions can be tapped instead of typing", async () =
         ...held.items,
         item("user", { text: (body as { text: string }).text }),
       ];
+      held.answering = true;
       return undefined;
     },
-    "POST /api/songs/s1/cancel": () => undefined,
+    "POST /api/songs/s1/cancel": () => {
+      held.answering = false;
+      return undefined;
+    },
   });
   const says = await screen.findByRole("group", { name: "Vorschläge" });
   expect(
@@ -777,16 +897,59 @@ test("the last answer's suggestions can be tapped instead of typing", async () =
   fireEvent.click(
     within(says).getByRole("button", { name: "Etwas schneller" }),
   );
-  // The user's message is the last word now: an answer is being written, and can be stopped.
+  // The server says an answer is being written now, and it can be stopped.
   expect(
     await screen.findByRole("status", { name: "Die Antwort wird geschrieben" }),
   ).toBeInTheDocument();
   expect(said(calls)[0]).toEqual({ text: "Etwas schneller", marks: [] });
   expect(screen.queryByRole("group", { name: "Vorschläge" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Antwort abbrechen" }));
+  // Stopped: the user's message stays the last word, and nothing says an answer is coming.
   await waitFor(() =>
-    expect(callsTo(calls, "POST", "/api/songs/s1/cancel")).toHaveLength(1),
+    expect(
+      screen.queryByRole("status", { name: "Die Antwort wird geschrieben" }),
+    ).toBeNull(),
   );
+  expect(
+    screen.queryByRole("button", { name: "Antwort abbrechen" }),
+  ).toBeNull();
+  expect(screen.getByText("Etwas schneller")).toBeInTheDocument();
+  // The answer is stopped, not a recording.
+  expect(
+    callsTo(calls, "POST", "/api/songs/s1/cancel").map((c) => c.body),
+  ).toEqual([{ what: "answer" }]);
+});
+
+test("an answer is being written for as long as the server says so, whatever came last", async () => {
+  const held = thread({
+    answering: true,
+    items: [
+      item("user", { text: "Lieber ein See." }),
+      // Cards of the running turn are there already.
+      item("assistant", { text: "Ich schreibe den Text um." }),
+      item("lyrics", { ref: "l2" }),
+    ],
+  });
+  const { routes } = open(held);
+  expect(
+    await screen.findByRole("status", { name: "Die Antwort wird geschrieben" }),
+  ).toBeInTheDocument();
+  expect(await card("Text")).toBeInTheDocument();
+  expect(
+    screen.getByRole("button", { name: "Antwort abbrechen" }),
+  ).toBeInTheDocument();
+
+  routes["GET /api/songs/s1"] = () => ({ ...held, answering: false });
+  FakeEventSource.all.forEach((s) => s.emit("changed"));
+  await waitFor(() =>
+    expect(
+      screen.queryByRole("status", { name: "Die Antwort wird geschrieben" }),
+    ).toBeNull(),
+  );
+  expect(
+    screen.queryByRole("button", { name: "Antwort abbrechen" }),
+  ).toBeNull();
+  expect(screen.getByRole("article", { name: "Text" })).toBeInTheDocument();
 });
 
 test("the thread is read again when the server says it changed", async () => {
@@ -810,6 +973,12 @@ test("the thread is read again when the server says it changed", async () => {
   expect(await card("Text")).toBeInTheDocument();
   expect(screen.getByText("Kurz nach elf")).toBeInTheDocument();
   expect(callsTo(calls, "GET", "/api/songs/s1").length).toBeGreaterThan(before);
+
+  // A stream that stands again is a reason to read as well: a change may have been missed while it was down.
+  routes["GET /api/songs/s1"] = () =>
+    thread({ items: [item("assistant", { text: "Der Stil steht." })] });
+  FakeEventSource.all.forEach((s) => s.emit("open"));
+  expect(await screen.findByText("Der Stil steht.")).toBeInTheDocument();
 });
 
 test("a request that fails is one quiet line with a retry, in the interface's words", async () => {
@@ -932,4 +1101,7 @@ test("a new song has nothing yet: the Stand says so and waits", async () => {
   ]);
   // A kind this page does not know yet is left out.
   expect(screen.queryAllByRole("article")).toHaveLength(0);
+  expect(
+    screen.queryByRole("status", { name: "Die Antwort wird geschrieben" }),
+  ).toBeNull();
 });

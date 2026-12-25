@@ -8,14 +8,16 @@ import { Card, Current } from "./Card";
 // The lyrics by section. A line can be tapped: it becomes a marker in the composer.
 export function LyricsCard({ item }: { item: Item }) {
   const { thread, act, mark } = useSong();
-  const at = thread.lyrics.findIndex((l) => l.id === item.ref);
-  if (at < 0) return null;
-  const lyrics = thread.lyrics[at];
+  const lyrics = thread.lyrics.find((l) => l.id === item.ref);
+  if (!lyrics) return null;
   const sections = parseLyrics(lyrics.body);
-  const changed =
-    at > 0
-      ? changedLines(thread.lyrics[at - 1].body, lyrics.body)
-      : new Set<number>();
+  // What changed is told against the version this one was rewritten from, which need not be the one before it.
+  const base = lyrics.baseId
+    ? thread.lyrics.find((l) => l.id === lyrics.baseId)
+    : undefined;
+  const changed = base
+    ? changedLines(base.body, lyrics.body)
+    : new Set<number>();
   const version = versionOf(thread.lyrics, lyrics.id);
   const notes = sections.filter((s) => s.note);
   return (
@@ -23,9 +25,9 @@ export function LyricsCard({ item }: { item: Item }) {
       id={cardId(item)}
       what={copy.lyrics.what}
       sub={
-        at === 0
-          ? copy.lyrics.first(version)
-          : copy.lyrics.changed(version, changed.size)
+        base
+          ? copy.lyrics.changed(version, changed.size)
+          : copy.lyrics.first(version)
       }
       main={
         <Current

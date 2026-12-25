@@ -1,9 +1,14 @@
 import { vi } from "vitest";
 
-// The server's event stream, driven by the test: emit("changed") is the server announcing a change.
+// The server's event stream, driven by the test: emit("changed") is the server announcing a change, emit("open")
+// a connection that stands, emit("error") one the browser tries again by itself, drop() one it gave up on.
 export class FakeEventSource {
+  static readonly CONNECTING = 0;
+  static readonly OPEN = 1;
+  static readonly CLOSED = 2;
   static all: FakeEventSource[] = [];
   closed = false;
+  readyState: number = FakeEventSource.CONNECTING;
   private listeners = new Map<string, Set<() => void>>();
 
   constructor(readonly url: string) {
@@ -18,10 +23,21 @@ export class FakeEventSource {
 
   close() {
     this.closed = true;
+    this.readyState = FakeEventSource.CLOSED;
   }
 
   emit(type: string) {
+    if (type === "open") this.readyState = FakeEventSource.OPEN;
+    if (type === "error" && this.readyState === FakeEventSource.OPEN) {
+      this.readyState = FakeEventSource.CONNECTING;
+    }
     this.listeners.get(type)?.forEach((listener) => listener());
+  }
+
+  // The answer was not a stream (a proxy's 502): the browser closes it for good and says so once.
+  drop() {
+    this.readyState = FakeEventSource.CLOSED;
+    this.emit("error");
   }
 }
 

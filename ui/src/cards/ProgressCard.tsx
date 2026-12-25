@@ -37,7 +37,7 @@ export function ProgressCard(props: { item: Item; recording: Recording }) {
         <button
           type="button"
           className="ghost"
-          onClick={() => act(() => cancel(thread.song.id))}
+          onClick={() => act(() => cancel(thread.song.id, "recording"))}
         >
           {copy.cancel}
         </button>

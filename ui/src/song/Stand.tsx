@@ -56,7 +56,13 @@ export function Stand() {
     ? thread.recordings.find((r) => r.takes.some((t) => t.id === song.takeId))
     : undefined;
   const shown =
-    active ?? chosen ?? findLast(thread.recordings, (r) => r.status === "done");
+    active ??
+    chosen ??
+    // A stopped recording with something to hear is a card to go to as well.
+    findLast(
+      thread.recordings,
+      (r) => r.status === "done" || r.takes.some((t) => t.hasAudio),
+    );
   const stale = !active && chosen ? staleness(song, chosen) !== null : false;
   let recording = copy.stand.none;
   if (active) recording = copy.stand.recording;

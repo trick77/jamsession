@@ -14,6 +14,17 @@ export function RecordingCard({ item }: { item: Item }) {
   if (isActive(recording)) {
     return <ProgressCard item={item} recording={recording} />;
   }
+  // What can be heard stays, however the recording ended. Its takes' own states do not count then: those of a
+  // stopped recording may still say they wait or run.
+  const takes = recording.takes.filter((t) => t.hasAudio);
+  if (takes.length > 0) {
+    let rest: string | undefined;
+    if (recording.status === "cancelled") rest = copy.recording.restCancelled;
+    if (recording.status === "failed") rest = copy.recording.restFailed;
+    return (
+      <TakeCard item={item} recording={recording} takes={takes} rest={rest} />
+    );
+  }
   if (recording.status === "cancelled") {
     return (
       <p className="quiet" id={cardId(item)}>
@@ -21,21 +32,17 @@ export function RecordingCard({ item }: { item: Item }) {
       </p>
     );
   }
-  const takes = recording.takes.filter((t) => t.hasAudio);
-  if (recording.status === "failed" || takes.length === 0) {
-    return (
-      <Card
-        id={cardId(item)}
-        what={copy.take.what}
-        main={
-          <MainAction onClick={() => send(copy.recording.retryMessage)}>
-            {copy.retry}
-          </MainAction>
-        }
-      >
-        <p className="prose">{copy.recording.failed}</p>
-      </Card>
-    );
-  }
-  return <TakeCard item={item} recording={recording} takes={takes} />;
+  return (
+    <Card
+      id={cardId(item)}
+      what={copy.take.what}
+      main={
+        <MainAction onClick={() => send(copy.recording.retryMessage)}>
+          {copy.retry}
+        </MainAction>
+      }
+    >
+      <p className="prose">{copy.recording.failed}</p>
+    </Card>
+  );
 }

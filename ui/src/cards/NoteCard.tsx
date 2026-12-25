@@ -1,6 +1,6 @@
 import type { Item } from "../api";
 import { copy } from "../copy";
-import { cardId, fixOf } from "../model";
+import { cardId, fixOf, marksOf } from "../model";
 import { useSong } from "../song/context";
 import { Card, MainAction } from "./Card";
 
@@ -14,7 +14,10 @@ export function NoteCard({ item }: { item: Item }) {
       what={copy.note.what}
       main={
         fix ? (
-          <MainAction onClick={() => send(fix)}>{copy.retry}</MainAction>
+          // The fix is about the same lines and moments as the message it retries.
+          <MainAction onClick={() => send(fix, marksOf(item))}>
+            {copy.retry}
+          </MainAction>
         ) : undefined
       }
     >
