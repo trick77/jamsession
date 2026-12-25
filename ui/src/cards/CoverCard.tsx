@@ -72,13 +72,22 @@ export function CoverCard({ item }: { item: Item }) {
 
   const current = song.coverId === cover.id;
   const wrong = misspelt(cover);
+  // A wish about a picture that does not count names it by its place among the pictures, as the conversation
+  // counts them; otherwise the wish would be taken for the cover that counts.
+  const say = (text: string) => {
+    const number =
+      thread.covers
+        .filter((c) => c.status === "done" && c.hasImage)
+        .findIndex((c) => c.id === cover.id) + 1;
+    send(current ? text : copy.cover.about(number, text));
+  };
   // The title moved on after the picture was lettered. Only the cover that counts says so: an older one is
-  // history.
+  // history. The title is the lettering's first line; an artist's name may follow.
   const retitle =
     current &&
     cover.lettering !== "" &&
     song.title !== "" &&
-    !sameLettering(song.title, cover.lettering);
+    !sameLettering(song.title, cover.lettering.split("\n")[0]);
   return (
     <Card
       id={cardId(item)}
@@ -95,7 +104,7 @@ export function CoverCard({ item }: { item: Item }) {
           <button
             type="button"
             className="ghost"
-            onClick={() => send(copy.cover.noLetteringMessage)}
+            onClick={() => say(copy.cover.noLetteringMessage)}
           >
             {copy.cover.noLettering}
           </button>
@@ -125,7 +134,7 @@ export function CoverCard({ item }: { item: Item }) {
                   type="button"
                   className="ghost"
                   onClick={() =>
-                    send(copy.cover.fixLetteringMessage(wrong, cover.lettering))
+                    say(copy.cover.fixLetteringMessage(wrong, cover.lettering))
                   }
                 >
                   {copy.cover.fixLettering}

@@ -255,6 +255,42 @@ test("a title that changed since shows on the current cover, which offers to fol
   });
 });
 
+test("a wish about a cover that does not count names it; an artist's line is no changed title", async () => {
+  const calls = open(
+    thread({
+      song: song({ coverId: "c3" }),
+      covers: [
+        cover(),
+        // No picture: the conversation does not count it.
+        cover({ id: "c2", status: "failed", hasImage: false }),
+        cover({
+          id: "c3",
+          lettering: "Nachtzug nach Chur\nDie Gleisarbeiter",
+          read: "Nachtzug nach Chur Die Gleisarbeiter",
+        }),
+        cover({ id: "c4", read: "Nachtzug nach Chor" }),
+      ],
+      items: [
+        item("cover", { ref: "c1" }),
+        item("cover", { ref: "c3" }),
+        item("cover", { ref: "c4" }),
+      ],
+    }),
+  );
+  const [, current, proposed] = await screen.findAllByRole("article", {
+    name: "Cover",
+  });
+  expect(within(current).queryByText(/Titel hat sich geändert/)).toBeNull();
+  fireEvent.click(
+    within(proposed).getByRole("button", { name: "Schrift korrigieren" }),
+  );
+  await waitFor(() => expect(said(calls)).toHaveLength(1));
+  expect(said(calls)[0]).toEqual({
+    text: "Cover 3: Auf dem Cover steht «Nachtzug nach Chor» statt «Nachtzug nach Chur». Bitte die Schrift korrigieren.",
+    marks: [],
+  });
+});
+
 test("Ohne Schrift is offered only where the cover has lettering", async () => {
   const calls = open(
     thread({

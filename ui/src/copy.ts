@@ -115,7 +115,9 @@ export const copy = {
     what: "Namen",
     forTitle: "Titel für den Song",
     forArtist: "Name für den Künstler",
+    forAlbum: "Name für das Album",
     artistMessage: (name: string) => `Der Künstler soll «${name}» heissen.`,
+    albumMessage: (name: string) => `Der Song gehört aufs Album «${name}».`,
   },
 
   // Section tags as the music model knows them, in the interface's words. Keys are lowercase.
@@ -191,6 +193,7 @@ export const copy = {
       read
         ? `Auf dem Cover steht «${read}» statt «${lettering}». Bitte die Schrift korrigieren.`
         : `Auf dem Cover fehlt die Schrift «${lettering}». Bitte ergänzen.`,
+    about: (number: number, text: string) => `Cover ${number}: ${text}`,
     titleChanged: "Titel hat sich geändert.",
     retitle: "Titel anpassen",
     retitleMessage: (title: string) =>
