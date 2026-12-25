@@ -16,8 +16,7 @@ export const copy = {
   start: {
     place: "Start",
     question: "Worum soll es gehen?",
-    placeholder:
-      "Ein Satz reicht. Zum Beispiel: der letzte Nachtzug nach Chur.",
+    placeholder: "Ein Satz reicht.",
     by: "von wem?",
     byOpen: "noch offen",
     byNobody: "Noch offen",
@@ -25,11 +24,6 @@ export const copy = {
     byNewLabel: "Name eines neuen Künstlers",
     send: "Song beginnen",
     ideasLabel: "Ideen zum Antippen",
-    ideas: [
-      "Der letzte Nachtzug nach Chur",
-      "Ein Geburtstagslied für Oma Trudi",
-      "Sonntagmorgen, niemand muss irgendwohin",
-    ],
     noArtist: "Ohne Künstler",
     sheets: "Gemerkte Stile",
     inStyle: (name: string) => `im Stil «${name}»`,

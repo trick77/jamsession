@@ -2,9 +2,11 @@ import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import {
   artists as listArtists,
   createSong,
+  ideas as listIdeas,
   listSongs,
   savedSheets,
   type Artist,
+  type IdeaSet,
   type Sheet,
   type Song,
 } from "./api";
@@ -49,6 +51,7 @@ export function Start(props: { artist?: string }) {
   const [attempt, setAttempt] = useState(0);
   const [known, setKnown] = useState<Artist[]>([]);
   const [sheets, setSheets] = useState<Sheet[]>([]);
+  const [examples, setExamples] = useState<string[]>([]);
   const [text, setText] = useState("");
   // null: the user has not chosen, the most recent artist stands.
   const [picked, setPicked] = useState<string | null>(props.artist ?? null);
@@ -80,6 +83,18 @@ export function Start(props: { artist?: string }) {
     };
     listArtists(abort.signal).then((rows) => setKnown(rows ?? []), quiet);
     savedSheets(abort.signal).then((rows) => setSheets(rows ?? []), quiet);
+    // The ideas of last time at once; where newer ones are being written, those take their place when they are
+    // there.
+    const show = (set: IdeaSet) => {
+      setExamples(set.ideas ?? []);
+      return set;
+    };
+    listIdeas(abort.signal)
+      .then(show)
+      .then((set) =>
+        set.refreshing ? listIdeas(abort.signal, set.seq).then(show) : set,
+      )
+      .catch(quiet);
     return () => abort.abort();
   }, []);
 
@@ -208,21 +223,27 @@ export function Start(props: { artist?: string }) {
             </p>
           )}
         </div>
-        <div className="chips" aria-label={copy.start.ideasLabel} role="group">
-          {copy.start.ideas.map((example) => (
-            <button
-              key={example}
-              type="button"
-              className="chip"
-              onClick={() => {
-                setText(example);
-                idea.current?.focus();
-              }}
-            >
-              {example}
-            </button>
-          ))}
-        </div>
+        {examples.length > 0 && (
+          <div
+            className="chips"
+            aria-label={copy.start.ideasLabel}
+            role="group"
+          >
+            {examples.map((example) => (
+              <button
+                key={example}
+                type="button"
+                className="chip"
+                onClick={() => {
+                  setText(example);
+                  idea.current?.focus();
+                }}
+              >
+                {example}
+              </button>
+            ))}
+          </div>
+        )}
         {sheets.length > 0 && (
           <div className="kept" role="group" aria-label={copy.start.sheets}>
             <span>{copy.start.sheets}</span>
