@@ -1,8 +1,11 @@
 import type {
+  Artist,
+  Cover,
   Item,
   ItemKind,
   Lyrics,
   Recording,
+  Sheet,
   Song,
   Style,
   Take,
@@ -34,12 +37,68 @@ export function song(over: Partial<Song> = {}): Song {
     id: "s1",
     artistId: "a1",
     artist: "Nachtzug",
+    albumId: "",
+    album: "",
+    track: 0,
     title: "Nachtzug nach Chur",
     lyricsId: "l1",
     styleId: "st1",
     takeId: "t1",
+    coverId: "",
+    hue: -1,
     createdAt: "2026-12-24T20:00:00Z",
     updatedAt: "2026-12-24T21:00:00Z",
+    ...over,
+  };
+}
+
+export function artist(over: Partial<Artist> = {}): Artist {
+  return {
+    id: "a1",
+    name: "Nachtzug",
+    sound: "Langsame, warme Lieder in Moll.",
+    look: "Nachtblau und ein einzelnes warmes Licht.",
+    voice: "Erzählt in der Ich-Form und in einfachen Sätzen.",
+    proven: "",
+    hue: -1,
+    createdAt: NEVER,
+    updatedAt: NEVER,
+    ...over,
+  };
+}
+
+export function cover(over: Partial<Cover> = {}): Cover {
+  return {
+    id: "c1",
+    songId: "s1",
+    baseId: "",
+    summary: "Ein Zug fährt durch die Nacht.",
+    prompt: "a night train crossing a viaduct, deep blue, one warm light",
+    lettering: "Nachtzug nach Chur",
+    read: "Nachtzug nach Chur",
+    model: "painter-1",
+    status: "done",
+    hasImage: true,
+    hue: 200,
+    costNanoUsd: 0,
+    createdAt: NEVER,
+    ...over,
+  };
+}
+
+export function sheet(over: Partial<Sheet> = {}): Sheet {
+  return {
+    id: "sh1",
+    songId: "s1",
+    name: "Gleisarbeiter",
+    summary: "Rau und langsam, eine tiefe Stimme über einer Orgel.",
+    traits: "slow tempo, rough baritone, sustained organ, sparse drums",
+    sources: [
+      { title: "Die Gleisarbeiter", url: "https://www.example.org/wiki/x" },
+      { title: "", url: "https://musik.example.com/gleis" },
+    ],
+    saved: false,
+    createdAt: NEVER,
     ...over,
   };
 }
@@ -58,6 +117,7 @@ export function style(over: Partial<Style> = {}): Style {
     keyscale: "A minor",
     beats: 4,
     seconds: 180,
+    sheetId: "",
     createdAt: NEVER,
     ...over,
   };
@@ -128,6 +188,8 @@ export function thread(over: Partial<Thread> = {}): Thread {
     lyrics: [lyrics("l1", BODY_1), lyrics("l2", BODY_2, "l1")],
     styles: [style()],
     recordings: [recording()],
+    covers: [],
+    sheets: [],
     exclusions: [],
     answering: false,
     ...over,

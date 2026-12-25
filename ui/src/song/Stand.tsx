@@ -1,9 +1,10 @@
-import type { Item } from "../api";
+import { coverImageUrl, type Item } from "../api";
 import { copy } from "../copy";
 import {
   cardId,
   findLast,
   isActive,
+  isMaking,
   itemFor,
   namesOf,
   staleness,
@@ -25,12 +26,17 @@ function Part(props: {
   value: string;
   to?: Item;
   warn?: boolean;
+  // Something else in the Stand says the same; on a phone this part makes room.
+  tucked?: boolean;
 }) {
   const to = props.to;
+  const classes = ["part"];
+  if (props.warn) classes.push("warn");
+  if (props.tucked) classes.push("tucked");
   return (
     <button
       type="button"
-      className={props.warn ? "part warn" : "part"}
+      className={classes.join(" ")}
       disabled={!to}
       onClick={() => to && jump(to)}
     >
@@ -74,8 +80,27 @@ export function Stand() {
     );
   }
 
+  const making = thread.covers.find(isMaking);
+  const coverItem = song.coverId
+    ? itemFor(thread, "cover", song.coverId)
+    : undefined;
+  let cover = copy.stand.none;
+  if (song.coverId) cover = copy.stand.coverChosen;
+  else if (making) cover = copy.stand.coverMaking;
+
   return (
     <nav className="stand" aria-label={copy.stand.label}>
+      {song.coverId && (
+        <button
+          type="button"
+          className="thumb"
+          aria-label={copy.stand.toCover}
+          disabled={!coverItem}
+          onClick={() => coverItem && jump(coverItem)}
+        >
+          <img src={coverImageUrl(song.coverId)} alt="" />
+        </button>
+      )}
       <button
         type="button"
         className="stand-title"
@@ -93,6 +118,12 @@ export function Stand() {
         label={copy.style.what}
         value={style ? copy.version(style) : copy.stand.none}
         to={itemFor(thread, "style", song.styleId)}
+      />
+      <Part
+        label={copy.cover.what}
+        value={cover}
+        tucked={song.coverId !== ""}
+        to={coverItem ?? (making && itemFor(thread, "cover", making.id))}
       />
       <Part
         label={copy.take.what}

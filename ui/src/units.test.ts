@@ -2,9 +2,9 @@ import { expect, test } from "vitest";
 import { lettering } from "./Cover";
 import { heights } from "./cards/Wave";
 import { clock, facts, keyName } from "./format";
-import { hash, hueOf, pageHue } from "./hue";
-import { artistsOf } from "./Start";
-import { groupByArtist } from "./Library";
+import { artistHue, hash, hueOf, pageHue, tileHue } from "./hue";
+import { artistsOf, toggleStyle, whoList } from "./Start";
+import { groupByArtist, shelve } from "./Library";
 import {
   changedLines,
   countLines,
@@ -14,15 +14,28 @@ import {
 } from "./lyrics";
 import {
   fixOf,
+  hostOf,
+  isMaking,
   marksOf,
+  misspelt,
   namesOf,
   planOf,
+  sameLettering,
   staleness,
   suggestionsOf,
   versionOf,
 } from "./model";
-import { parseRoute, songPath } from "./route";
-import { BODY_1, BODY_2, item, recording, song, take } from "./test/fixtures";
+import { artistPath, parseRoute, songPath, startPath } from "./route";
+import {
+  artist,
+  BODY_1,
+  BODY_2,
+  cover,
+  item,
+  recording,
+  song,
+  take,
+} from "./test/fixtures";
 
 test("a hue is a whole number from 0 to 359 and the same for the same text", () => {
   for (const text of ["", "s1", "Nachtzug", "Fräulein Föhn", "x".repeat(500)]) {
@@ -43,10 +56,104 @@ test("ids that differ in one character spread over the wheel", () => {
   expect(hash("s1")).not.toBe(hash("s2"));
 });
 
-test("a page takes the artist's hue, without an artist the song's", () => {
-  expect(pageHue({ id: "s1", artist: "Nachtzug" })).toBe(hueOf("Nachtzug"));
-  expect(pageHue({ id: "s2", artist: "Nachtzug" })).toBe(hueOf("Nachtzug"));
-  expect(pageHue({ id: "s1", artist: "" })).toBe(hueOf("s1"));
+test("a page takes the hue the server names; without one the artist's, without an artist the song's", () => {
+  const none = { hue: -1 };
+  expect(pageHue({ id: "s1", artist: "Nachtzug", ...none })).toBe(
+    hueOf("Nachtzug"),
+  );
+  expect(pageHue({ id: "s2", artist: "Nachtzug", ...none })).toBe(
+    hueOf("Nachtzug"),
+  );
+  expect(pageHue({ id: "s1", artist: "", ...none })).toBe(hueOf("s1"));
+  expect(pageHue({ id: "s1", artist: "Nachtzug", hue: 0 })).toBe(0);
+  expect(pageHue({ id: "s1", artist: "", hue: 359 })).toBe(359);
+  expect(artistHue({ name: "Nachtzug", hue: 40 })).toBe(40);
+  expect(artistHue({ name: "Nachtzug", hue: -1 })).toBe(hueOf("Nachtzug"));
+  // A tile is coloured by its picture: the placeholder's hue until the song has a cover.
+  expect(tileHue({ id: "s1", coverId: "", hue: 40 })).toBe(hueOf("s1"));
+  expect(tileHue({ id: "s1", coverId: "c1", hue: 40 })).toBe(40);
+  expect(tileHue({ id: "s1", coverId: "c1", hue: -1 })).toBe(hueOf("s1"));
+});
+
+test("letterings are compared whatever their case and spacing", () => {
+  expect(sameLettering("Nachtzug nach Chur", "NACHTZUG\nNACH  CHUR")).toBe(
+    true,
+  );
+  expect(sameLettering("Nachtzug nach Chur", "Nachtzug nach Chor")).toBe(false);
+  expect(misspelt(cover())).toBeNull();
+  expect(misspelt(cover({ read: " NACHTZUG NACH CHOR " }))).toBe(
+    "NACHTZUG NACH CHOR",
+  );
+  // Nothing read, or nothing to spell: nothing to say.
+  expect(misspelt(cover({ read: "" }))).toBeNull();
+  expect(misspelt(cover({ lettering: "", read: "Zufall" }))).toBeNull();
+  expect(isMaking(cover({ status: "queued" }))).toBe(true);
+  expect(isMaking(cover({ status: "running" }))).toBe(true);
+  expect(isMaking(cover())).toBe(false);
+});
+
+test("only a web address becomes a link, shown by its host", () => {
+  expect(hostOf("https://www.example.org/wiki/x")).toBe("example.org");
+  expect(hostOf("http://musik.example.com:8080/a")).toBe(
+    "musik.example.com:8080",
+  );
+  expect(hostOf("javascript:alert(1)")).toBeNull();
+  expect(hostOf("not an address")).toBeNull();
+});
+
+test("an artist's songs: loose ones first, then albums in track order", () => {
+  const songs = [
+    song({ id: "a", updatedAt: "2026-12-01T00:00:00Z" }),
+    song({ id: "b", albumId: "al1", album: "Eins", track: 2 }),
+    song({ id: "c", albumId: "al1", album: "Eins", track: 1 }),
+    song({ id: "d", albumId: "al1", album: "Eins", track: 0 }),
+    song({
+      id: "e",
+      albumId: "al2",
+      album: "Zwei",
+      track: 1,
+      updatedAt: "2026-12-25T00:00:00Z",
+    }),
+    song({ id: "f", updatedAt: "2026-12-02T00:00:00Z" }),
+  ];
+  const ids = (shelf: ReturnType<typeof shelve>) => [
+    shelf.loose.map((s) => s.id),
+    ...shelf.albums.map((a) => [a.title, ...a.songs.map((s) => s.id)]),
+  ];
+  // Without an order the most recently touched album leads.
+  expect(ids(shelve(songs))).toEqual([
+    ["f", "a"],
+    ["Zwei", "e"],
+    ["Eins", "c", "b", "d"],
+  ]);
+  expect(ids(shelve(songs, ["al1", "al2"]))).toEqual([
+    ["f", "a"],
+    ["Eins", "c", "b", "d"],
+    ["Zwei", "e"],
+  ]);
+  // An album the order does not name follows those it names.
+  expect(ids(shelve(songs, ["al1"]))[1][0]).toBe("Eins");
+  expect(shelve([])).toEqual({ loose: [], albums: [] });
+});
+
+test("von wem offers the artists with songs first, then those without", () => {
+  const songs = [
+    song({ artist: "Föhn", updatedAt: "2026-12-01T00:00:00Z" }),
+    song({ artist: "Nachtzug", updatedAt: "2026-12-03T00:00:00Z" }),
+  ];
+  expect(
+    whoList(songs, [artist({ name: "Föhn" }), artist({ name: "Neu" })]),
+  ).toEqual(["Nachtzug", "Föhn", "Neu"]);
+});
+
+test("a saved style goes into the sentence and out again", () => {
+  expect(toggleStyle("", "Gleisarbeiter")).toBe("im Stil «Gleisarbeiter»");
+  expect(toggleStyle("Ein Lied über Föhn ", "Gleisarbeiter")).toBe(
+    "Ein Lied über Föhn im Stil «Gleisarbeiter»",
+  );
+  expect(
+    toggleStyle("Ein Lied im Stil «Gleisarbeiter» über Föhn", "Gleisarbeiter"),
+  ).toBe("Ein Lied über Föhn");
 });
 
 test("lyrics split into sections at tags, with lines counted over the song", () => {
@@ -186,6 +293,16 @@ test("the address names the place", () => {
   expect(parseRoute("/songs/")).toEqual({ place: "start" });
   expect(parseRoute("/anything/else")).toEqual({ place: "start" });
   expect(songPath("a b")).toBe("/songs/a%20b");
+  expect(parseRoute("/artists/a1")).toEqual({ place: "artist", id: "a1" });
+  expect(artistPath("a 1")).toBe("/artists/a%201");
+  // The Start can be asked to choose an artist.
+  expect(startPath("Fräulein Föhn")).toBe("/?artist=Fr%C3%A4ulein%20F%C3%B6hn");
+  expect(parseRoute(startPath("Fräulein Föhn"))).toEqual({
+    place: "start",
+    artist: "Fräulein Föhn",
+  });
+  expect(startPath("")).toBe("/");
+  expect(parseRoute("/?other=1")).toEqual({ place: "start" });
 });
 
 test("lettering breaks a title into short lines", () => {

@@ -73,7 +73,8 @@ export class FakeAudio extends EventTarget {
 
 export type Call = { method: string; path: string; body: unknown };
 
-// What a route answers: a value is sent as JSON, undefined is 204, a Response goes out as it is.
+// What a route answers: a value is sent as JSON, undefined is 204, a Response goes out as it is. A promise of
+// one keeps the request open until the test settles it.
 type Answer = (body: unknown) => unknown;
 
 export function failure(status = 500): Response {
@@ -97,7 +98,7 @@ export function serve(routes: Record<string, Answer>): Call[] {
       calls.push({ method, path, body });
       const route = routes[`${method} ${path}`];
       if (!route) return failure(404);
-      const answer = route(body);
+      const answer = await route(body);
       if (answer instanceof Response) return answer;
       if (answer === undefined) return new Response(null, { status: 204 });
       return new Response(JSON.stringify(answer), {

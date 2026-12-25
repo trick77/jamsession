@@ -1,17 +1,57 @@
 // The API's wire types and a typed client. Times are RFC 3339 UTC; a time that never happened is
 // "0001-01-01T00:00:00Z". The contract is backend/internal/api/api.go, the rows are backend/internal/store/model.go.
 
+// Who a song is by. The four texts are prose for the reader; an empty one has not been written yet.
+export type Artist = {
+  id: string;
+  name: string;
+  // How their music sounds.
+  sound: string;
+  // What their covers look like.
+  look: string;
+  // How their lyrics speak.
+  voice: string;
+  // What has worked for them before.
+  proven: string;
+  // The page colour (0 to 359) while a song of theirs has no cover; -1 for none chosen.
+  hue: number;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type Album = {
+  id: string;
+  artistId: string;
+  title: string;
+  createdAt: string;
+};
+
 export type Song = {
   id: string;
   artistId: string;
   artist: string;
+  // Empty when the song is on no album.
+  albumId: string;
+  album: string;
+  // The song's place on its album, from 1; 0 for none.
+  track: number;
   title: string;
   // The versions that count ("Stand"); empty when there is none yet.
   lyricsId: string;
   styleId: string;
   takeId: string;
+  coverId: string;
+  // The page colour: the current cover's, else the artist's; -1 for neither.
+  hue: number;
   createdAt: string;
   updatedAt: string;
+};
+
+// An artist with everything their page shows.
+export type ArtistPage = {
+  artist: Artist;
+  albums: Album[];
+  songs: Song[];
 };
 
 export type Lyrics = {
@@ -37,6 +77,55 @@ export type Style = {
   keyscale: string;
   beats: number;
   seconds: number;
+  // The style sheet this version was written from; empty for none.
+  sheetId: string;
+  createdAt: string;
+};
+
+export type CoverStatus =
+  "queued" | "running" | "done" | "failed" | "cancelled";
+
+// One version of a song's picture.
+export type Cover = {
+  id: string;
+  songId: string;
+  // The version this one was edited from; empty for a new picture.
+  baseId: string;
+  // What the picture shows, for the reader.
+  summary: string;
+  // What the image model was given; shown only under "Details".
+  prompt: string;
+  // What the picture should spell; empty for a picture without writing.
+  lettering: string;
+  // What a second look found written on the finished picture; differs from lettering when it was misspelt.
+  read: string;
+  model: string;
+  status: CoverStatus;
+  hasImage: boolean;
+  // The picture's main colour (0 to 359); -1 until it was looked at.
+  hue: number;
+  costNanoUsd: number;
+  createdAt: string;
+};
+
+// A page a style sheet was written from.
+export type Source = {
+  title: string;
+  url: string;
+};
+
+// How a named song, artist or genre sounds, looked up and written down. A saved one outlives its song.
+export type Sheet = {
+  id: string;
+  songId: string;
+  // What was looked up, as the reader would say it.
+  name: string;
+  // The sound in the reader's language.
+  summary: string;
+  // The same for the writing model, in English; shown only under "Details".
+  traits: string;
+  sources: Source[];
+  saved: boolean;
   createdAt: string;
 };
 
@@ -77,9 +166,18 @@ export type Recording = {
 };
 
 export type ItemKind =
-  "user" | "assistant" | "names" | "lyrics" | "style" | "recording" | "note";
+  | "user"
+  | "assistant"
+  | "names"
+  | "lyrics"
+  | "style"
+  | "recording"
+  | "note"
+  | "cover"
+  | "sheet";
 
-// One entry of a thread. For "lyrics", "style" and "recording" ref names the row to show. data is JSON text:
+// One entry of a thread. For "lyrics", "style", "recording", "cover" and "sheet" ref names the row to show. data
+// is JSON text:
 // "user" → {marks: Mark[]} or empty; "assistant" → {suggestions: string[]} (at most three next things to say) or
 // empty; "names" → {what: "title" | "artist", names: string[]};
 // "note" → {fix: string, marks?: Mark[]} (the message to send when the user accepts the proposed fix) or empty.
@@ -108,6 +206,9 @@ export type Thread = {
   lyrics: Lyrics[];
   styles: Style[];
   recordings: Recording[];
+  covers: Cover[];
+  // The style sheets the thread's cards show.
+  sheets: Sheet[];
   exclusions: Exclusion[];
   // True while an answer is being written or waits its turn.
   answering: boolean;
@@ -128,6 +229,7 @@ export type Use =
   | { lyricsId: string }
   | { styleId: string }
   | { takeId: string }
+  | { coverId: string }
   | { title: string };
 
 export type Status = {
@@ -218,12 +320,48 @@ export function use(songId: string, what: Use): Promise<Song> {
   return request<Song>("POST", `/api/songs/${songId}/use`, what);
 }
 
-// Stops the answer being written, or the song's recordings: never both.
+// Stops the answer being written, the song's recordings or its covers: only the one named.
 export function cancel(
   songId: string,
-  what: "answer" | "recording",
+  what: "answer" | "recording" | "cover",
 ): Promise<void> {
   return request<void>("POST", `/api/songs/${songId}/cancel`, { what });
+}
+
+export function artists(signal?: AbortSignal): Promise<Artist[]> {
+  return request<Artist[]>("GET", "/api/artists", undefined, signal);
+}
+
+export function artistPage(
+  artistId: string,
+  signal?: AbortSignal,
+): Promise<ArtistPage> {
+  return request<ArtistPage>(
+    "GET",
+    `/api/artists/${artistId}`,
+    undefined,
+    signal,
+  );
+}
+
+// Says in the user's words what should change about an artist; answers with the rewritten profile. A name
+// another artist already has is refused with 409.
+export function changeArtist(artistId: string, text: string): Promise<Artist> {
+  return request<Artist>("POST", `/api/artists/${artistId}/change`, { text });
+}
+
+// The style sheets kept for other songs.
+export function savedSheets(signal?: AbortSignal): Promise<Sheet[]> {
+  return request<Sheet[]>("GET", "/api/sheets", undefined, signal);
+}
+
+export function saveSheet(sheetId: string, saved: boolean): Promise<void> {
+  return request<void>("POST", `/api/sheets/${sheetId}/save`, { saved });
+}
+
+// The picture never changes, so the browser may keep it for good.
+export function coverImageUrl(coverId: string): string {
+  return `/api/covers/${coverId}/image`;
 }
 
 export function rate(takeId: string, rating: -1 | 0 | 1): Promise<void> {

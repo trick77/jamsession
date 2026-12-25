@@ -148,6 +148,23 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+  /* The chosen cover, small, ahead of the title. */
+  .thumb {
+    flex: none;
+    width: 34px;
+    height: 34px;
+    overflow: hidden;
+    border-radius: 8px;
+  }
+  .thumb img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+  .thumb:hover:not(:disabled) {
+    box-shadow: 0 0 0 2px var(--color-line);
+  }
   .part {
     flex: none;
     border-radius: 14px;
@@ -365,6 +382,77 @@
   }
   .note b {
     color: var(--color-ink);
+  }
+
+  /* A cover in its card: square, never wider than the column. The same box waits while it is painted. */
+  .cov {
+    display: block;
+    width: min(100%, 340px);
+    aspect-ratio: 1;
+    border-radius: 14px;
+    background: var(--color-well);
+    object-fit: cover;
+  }
+  /* What is off about the picture stands beside it, below it on a phone. */
+  .cov-row {
+    display: grid;
+    grid-template-columns: minmax(0, 340px) minmax(0, 1fr);
+    align-items: center;
+    gap: 14px 22px;
+  }
+  .cov-row > .cov {
+    width: 100%;
+  }
+  .cov-notes {
+    display: grid;
+    gap: 16px;
+  }
+  .cov-notes span {
+    flex-basis: 100%;
+    overflow-wrap: anywhere;
+  }
+  .cov-wait {
+    display: grid;
+    place-content: center;
+    justify-items: center;
+    gap: 8px;
+    border: 1px dashed var(--color-line);
+    padding: 12px;
+    color: var(--color-dim);
+    font-size: 15px;
+    text-align: center;
+  }
+  /* A song's picture wherever it is small: a tile, the player bar. */
+  .art {
+    display: block;
+    width: 100%;
+    aspect-ratio: 1;
+    object-fit: cover;
+  }
+
+  /* The pages a style sheet was written from. */
+  .sources {
+    display: grid;
+    gap: 4px;
+    color: var(--color-dim);
+    font-size: 14px;
+    overflow-wrap: anywhere;
+  }
+  .sources a {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0 10px;
+    text-decoration: underline;
+    text-decoration-color: var(--color-line);
+    text-underline-offset: 3px;
+  }
+  .sources a:hover {
+    color: var(--color-ink);
+  }
+  .sources span {
+    color: var(--color-faint);
+    font-size: 13px;
   }
 
   .lyr-body {
@@ -609,6 +697,71 @@
     font-size: 24px;
     line-height: 1.2;
   }
+  /* An artist's albums belong to the name above them, not to the next artist. */
+  .artist + .artist {
+    margin-top: 34px;
+  }
+  .artist h2 a:hover {
+    color: var(--color-hot);
+  }
+  .album h3 {
+    margin-bottom: 10px;
+    color: var(--color-dim);
+    font-weight: 600;
+    font-size: 15px;
+    line-height: 1.3;
+  }
+  /* Saved style sheets under the field. */
+  .kept {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    color: var(--color-faint);
+    font-size: 14px;
+  }
+  .kept .chip {
+    padding: 4px 13px;
+    font-size: 14px;
+  }
+
+  /* Artist: sentences, not fields. */
+  .kicker {
+    color: var(--color-faint);
+    font-weight: 400;
+    font-size: 14px;
+  }
+  .k-name {
+    font-weight: 700;
+    font-size: clamp(40px, 11vw, 64px);
+    line-height: 1.05;
+    letter-spacing: -0.02em;
+    overflow-wrap: anywhere;
+  }
+  .profile {
+    display: grid;
+    gap: 18px;
+  }
+  .profile p {
+    font-family: var(--font-serif);
+    font-size: 20px;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+  }
+  .profile .chg p {
+    color: var(--color-hot);
+  }
+  .profile p.invite {
+    color: var(--color-faint);
+    font-family: var(--font-sans);
+    font-size: 16px;
+  }
+  .shelf {
+    display: grid;
+    gap: 14px;
+    margin-top: 8px;
+  }
+
   .tiles {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(132px, 1fr));
@@ -794,6 +947,24 @@
     }
     .part.warn small {
       color: var(--color-hot);
+    }
+    .cov-row {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .cov-row > .cov {
+      width: min(100%, 340px);
+    }
+    /* The picture ahead of the title is the Cover part. */
+    .part.tucked {
+      display: none;
+    }
+    .thumb {
+      width: 30px;
+      height: 30px;
+      border-radius: 7px;
+    }
+    .profile p {
+      font-size: 18px;
     }
     .card {
       padding: 16px 16px 12px;

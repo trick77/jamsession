@@ -79,6 +79,7 @@ test("the thread shows what was said, in order, and the Stand what counts", asyn
     "Nachtzug nach Chur",
     "TextFassung 1",
     "StilFassung 1",
+    "Covernoch offen",
     "Aufnahme1 von 3",
   ]);
   expect(screen.getByText("Lieber ein See.")).toHaveTextContent(
@@ -415,6 +416,8 @@ test("one player: play, the bar, a marked moment, comparing at the same place, a
     {
       "POST /api/songs/s1/messages": () => undefined,
       "GET /api/songs": () => [song()],
+      "GET /api/artists": () => [],
+      "GET /api/sheets": () => [],
     },
   );
   const rec = await card("Aufnahme");
@@ -1085,7 +1088,7 @@ test("a new song has nothing yet: the Stand says so and waits", async () => {
       recordings: [],
       items: [
         item("user", { text: "Ein Lied über den Föhn" }),
-        { ...item("assistant"), kind: "cover" as never },
+        { ...item("assistant"), kind: "upload" as never },
       ],
     }),
   );
@@ -1100,6 +1103,7 @@ test("a new song has nothing yet: the Stand says so and waits", async () => {
     ["Noch ohne Titel", true],
     ["Textnoch offen", true],
     ["Stilnoch offen", true],
+    ["Covernoch offen", true],
     ["Aufnahmenoch offen", true],
   ]);
   // A kind this page does not know yet is left out.

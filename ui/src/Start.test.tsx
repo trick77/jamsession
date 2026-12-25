@@ -9,19 +9,39 @@ import { expect, test, vi } from "vitest";
 import App from "./App";
 import { hueOf } from "./hue";
 import { callsTo, failure, serve } from "./test/fakes";
-import { song, thread } from "./test/fixtures";
+import { artist, sheet, song, thread } from "./test/fixtures";
+
+type Routes = Record<string, (body: unknown) => unknown>;
+
+// The Start also asks for the artists and the saved styles: none, unless a test says otherwise.
+const EXTRAS: Routes = {
+  "GET /api/artists": () => [],
+  "GET /api/sheets": () => [],
+};
+const start = (routes: Routes) => serve({ ...EXTRAS, ...routes });
 
 const LIBRARY = [
-  song({ id: "a", title: "Föhnsturm", artist: "Fräulein Föhn" }),
+  song({
+    id: "a",
+    title: "Föhnsturm",
+    artistId: "a2",
+    artist: "Fräulein Föhn",
+  }),
   song({ id: "b", title: "Gleis sieben", updatedAt: "2026-12-25T08:00:00Z" }),
   song({ id: "c", title: "Speisewagen", updatedAt: "2026-12-20T08:00:00Z" }),
-  song({ id: "d", title: "", artist: "", updatedAt: "2026-11-01T08:00:00Z" }),
+  song({
+    id: "d",
+    title: "",
+    artistId: "",
+    artist: "",
+    updatedAt: "2026-11-01T08:00:00Z",
+  }),
 ];
 
 const idea = () => screen.getByLabelText("Worum soll es gehen?");
 
 test("an empty library invites instead of reporting", async () => {
-  serve({ "GET /api/songs": () => [] });
+  start({ "GET /api/songs": () => [] });
   render(<App />);
   expect(screen.getByText("Deine Songs werden geholt.")).toBeInTheDocument();
   expect(
@@ -36,14 +56,15 @@ test("an empty library invites instead of reporting", async () => {
 });
 
 test("the library shows the songs as tiles, grouped by artist", async () => {
-  serve({ "GET /api/songs": () => LIBRARY });
+  start({ "GET /api/songs": () => LIBRARY });
   render(<App />);
   const nachtzug = await screen.findByRole("region", { name: "Nachtzug" });
+  // The artist's name leads to the artist, the tiles to the songs.
   expect(
     within(nachtzug)
       .getAllByRole("link")
       .map((a) => a.getAttribute("href")),
-  ).toEqual(["/songs/b", "/songs/c"]);
+  ).toEqual(["/artists/a1", "/songs/b", "/songs/c"]);
   const foehn = screen.getByRole("region", { name: "Fräulein Föhn" });
   expect(
     within(foehn).getByRole("link", { name: /Föhnsturm/ }),
@@ -72,7 +93,7 @@ test("the library shows the songs as tiles, grouped by artist", async () => {
 });
 
 test("sending creates the song and goes to its page", async () => {
-  const calls = serve({
+  const calls = start({
     "GET /api/songs": () => LIBRARY,
     "POST /api/songs": () => song({ id: "new", title: "" }),
     "GET /api/songs/new": () =>
@@ -98,7 +119,7 @@ test("sending creates the song and goes to its page", async () => {
 });
 
 test("von wem: another artist, a new one, or nobody yet", async () => {
-  const calls = serve({
+  const calls = start({
     "GET /api/songs": () => LIBRARY,
     "POST /api/songs": () => failure(),
   });
@@ -147,7 +168,7 @@ test("von wem: another artist, a new one, or nobody yet", async () => {
 });
 
 test("an example idea fills the field", async () => {
-  serve({ "GET /api/songs": () => [] });
+  start({ "GET /api/songs": () => [] });
   render(<App />);
   await screen.findByText("Hier sammeln sich deine Songs");
   const ideas = within(
@@ -160,7 +181,7 @@ test("an example idea fills the field", async () => {
 });
 
 test("a library that does not load says so quietly and loads on retry", async () => {
-  const routes = { "GET /api/songs": (): unknown => failure() };
+  const routes = { ...EXTRAS, "GET /api/songs": (): unknown => failure() };
   serve(routes);
   vi.spyOn(console, "error").mockImplementation(() => {});
   render(<App />);
@@ -181,7 +202,7 @@ test("a library that does not load says so quietly and loads on retry", async ()
 });
 
 test("a tile opens its song without leaving the page", async () => {
-  serve({
+  start({
     "GET /api/songs": () => LIBRARY,
     "GET /api/songs/b": () => thread({ song: song({ id: "b" }) }),
   });
@@ -198,4 +219,178 @@ test("a tile opens its song without leaving the page", async () => {
   fireEvent.click(screen.getByRole("link", { name: "Neuer Song" }));
   expect(await screen.findByLabelText("Worum soll es gehen?")).toBeVisible();
   expect(window.location.pathname).toBe("/");
+});
+
+test("the library goes artist, album, song: albums in track order, loose songs first, nobody's last", async () => {
+  const album = { albumId: "al1", album: "Letzte Verbindung" };
+  start({
+    "GET /api/songs": () => [
+      song({
+        id: "d",
+        title: "",
+        artistId: "",
+        artist: "",
+        updatedAt: "2026-12-30T08:00:00Z",
+      }),
+      song({ id: "b", title: "Gleis sieben", ...album, track: 2 }),
+      song({
+        id: "c",
+        title: "Speisewagen",
+        ...album,
+        track: 1,
+        coverId: "c9",
+        hue: 40,
+      }),
+      song({ id: "e", title: "Kein Netz" }),
+    ],
+  });
+  render(<App />);
+  const nachtzug = await screen.findByRole("region", { name: "Nachtzug" });
+  // Whoever has no artist comes last, however recently touched.
+  expect(
+    screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent),
+  ).toEqual(["Nachtzug", "Ohne Künstler"]);
+  expect(
+    within(nachtzug).getByRole("link", { name: "Nachtzug" }),
+  ).toHaveAttribute("href", "/artists/a1");
+  expect(
+    within(screen.getByRole("region", { name: "Ohne Künstler" }))
+      .getAllByRole("link")
+      .map((a) => a.getAttribute("href")),
+  ).toEqual(["/songs/d"]);
+  // The song on no album stands directly under the artist, the album below under its title.
+  expect(
+    within(nachtzug)
+      .getAllByRole("link")
+      .map((a) => a.getAttribute("href")),
+  ).toEqual(["/artists/a1", "/songs/e", "/songs/c", "/songs/b"]);
+  const shelf = within(nachtzug).getByRole("group", {
+    name: "Letzte Verbindung",
+  });
+  expect(within(shelf).getByRole("heading", { level: 3 })).toHaveTextContent(
+    "Letzte Verbindung",
+  );
+  expect(
+    within(shelf)
+      .getAllByRole("link")
+      .map((a) => a.getAttribute("href")),
+  ).toEqual(["/songs/c", "/songs/b"]);
+  // A song with a cover shows its picture and takes its colour; one without, the drawn placeholder.
+  const painted = within(shelf).getByRole("link", { name: /Speisewagen/ });
+  expect(within(painted).getByRole("img")).toHaveAttribute(
+    "src",
+    "/api/covers/c9/image",
+  );
+  expect(painted.style.getPropertyValue("--hue")).toBe("40");
+  const drawn = within(shelf).getByRole("link", { name: /Gleis sieben/ });
+  expect(drawn.querySelector("svg")).not.toBeNull();
+  expect(drawn.querySelector("img")).toBeNull();
+  expect(drawn.style.getPropertyValue("--hue")).toBe(String(hueOf("b")));
+});
+
+test("the artist's name leads to the artist's page", async () => {
+  start({
+    "GET /api/songs": () => LIBRARY,
+    "GET /api/artists/a2": () => ({
+      artist: artist({ id: "a2", name: "Fräulein Föhn" }),
+      albums: [],
+      songs: [LIBRARY[0]],
+    }),
+  });
+  render(<App />);
+  fireEvent.click(await screen.findByRole("link", { name: "Fräulein Föhn" }));
+  expect(
+    await screen.findByRole("heading", { level: 1, name: "Fräulein Föhn" }),
+  ).toBeInTheDocument();
+  expect(window.location.pathname).toBe("/artists/a2");
+});
+
+test("von wem offers every artist, with songs or without, and the page takes the artist's colour", async () => {
+  const calls = start({
+    "GET /api/songs": () => LIBRARY,
+    "GET /api/artists": () => [
+      artist({ hue: 123 }),
+      artist({ id: "a3", name: "Die Gleisarbeiter", hue: 300 }),
+    ],
+    "POST /api/songs": () => failure(),
+  });
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  render(<App />);
+  await screen.findByRole("region", { name: "Nachtzug" });
+  // The most recent artist stands, in the colour the server holds for them.
+  await waitFor(() =>
+    expect(document.documentElement.style.getPropertyValue("--hue")).toBe(
+      "123",
+    ),
+  );
+  fireEvent.click(screen.getByRole("button", { name: /von wem/ }));
+  const chosen = await screen.findByRole("button", {
+    name: "Die Gleisarbeiter",
+  });
+  fireEvent.click(chosen);
+  await waitFor(() =>
+    expect(document.documentElement.style.getPropertyValue("--hue")).toBe(
+      "300",
+    ),
+  );
+  fireEvent.change(idea(), { target: { value: "Ein Lied" } });
+  fireEvent.click(screen.getByRole("button", { name: "Song beginnen" }));
+  await screen.findByText("Der Song liess sich gerade nicht beginnen.");
+  expect(callsTo(calls, "POST", "/api/songs")[0].body).toEqual({
+    text: "Ein Lied",
+    artist: "Die Gleisarbeiter",
+  });
+});
+
+test("the address can ask for an artist: that one stands in von wem", async () => {
+  start({ "GET /api/songs": () => LIBRARY });
+  window.history.replaceState(null, "", "/?artist=Fr%C3%A4ulein%20F%C3%B6hn");
+  render(<App />);
+  await screen.findByRole("region", { name: "Nachtzug" });
+  expect(
+    screen.getByRole("button", { name: /von wem\? Fräulein Föhn/ }),
+  ).toBeInTheDocument();
+});
+
+test("saved styles wait under the field; a tap puts one into the sentence, another takes it out", async () => {
+  start({
+    "GET /api/songs": () => [],
+    "GET /api/sheets": () => [
+      sheet({ saved: true }),
+      sheet({ id: "sh2", name: "Bossa am See", saved: true }),
+    ],
+  });
+  render(<App />);
+  const kept = await screen.findByRole("group", { name: "Gemerkte Stile" });
+  expect(
+    within(kept)
+      .getAllByRole("button")
+      .map((b) => b.textContent),
+  ).toEqual(["Gleisarbeiter", "Bossa am See"]);
+  fireEvent.change(idea(), { target: { value: "Ein Lied über den Föhn" } });
+  const chip = within(kept).getByRole("button", { name: "Gleisarbeiter" });
+  expect(chip).toHaveAttribute("aria-pressed", "false");
+  fireEvent.click(chip);
+  expect(idea()).toHaveValue("Ein Lied über den Föhn im Stil «Gleisarbeiter»");
+  expect(idea()).toHaveFocus();
+  expect(chip).toHaveAttribute("aria-pressed", "true");
+  fireEvent.click(chip);
+  expect(idea()).toHaveValue("Ein Lied über den Föhn");
+  expect(chip).toHaveAttribute("aria-pressed", "false");
+});
+
+test("without saved styles, or when they do not load, the row is not there", async () => {
+  start({
+    "GET /api/songs": () => LIBRARY,
+    "GET /api/artists": () => failure(),
+    "GET /api/sheets": () => failure(),
+  });
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  render(<App />);
+  await screen.findByRole("region", { name: "Nachtzug" });
+  // Both reads have failed by the time the page says nothing about them.
+  await waitFor(() => expect(console.error).toHaveBeenCalledTimes(2));
+  expect(screen.queryByRole("group", { name: "Gemerkte Stile" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: /von wem/ }));
+  expect(screen.getByRole("button", { name: "Fräulein Föhn" })).toBeVisible();
 });
