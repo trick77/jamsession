@@ -13,9 +13,10 @@ import (
 const (
 	PromptDraft  = "draft-2"
 	PromptLyrics = "lyrics-2"
-	PromptStyle  = "style-2"
+	PromptStyle  = "style-3"
 	PromptNames  = "names-2"
 	PromptSheet  = "sheet-2"
+	PromptWords  = "words-1"
 	PromptCover  = "cover-1"
 	PromptLook   = "look-1"
 	PromptArtist = "artist-1"
@@ -308,6 +309,9 @@ instruction leaves alone, and the instruction outranks it.
 const styleSystem = `You change how a song sounds. You are given the current style (the caption for the
 music model, the summary for the person, and the values), the lyrics for context,
 and an instruction from a person with no music or studio experience. Do not ask back.
+
+THE CURRENT STYLE MAY BE "(none)": the song has words and no sound yet. Then write
+its first style, one that fits the lyrics and follows the instruction.
 
 KEEP WHAT WAS NOT ASKED TO CHANGE. "langsamer" changes the tempo feel and nothing
 else: the genre, the voice and the instruments stay as they are, in the same words.

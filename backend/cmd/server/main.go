@@ -124,9 +124,9 @@ func serve() error {
 		log.Warn("no BACKEND_FAL_KEY: covers are off")
 	}
 	if tavilyKey != "" {
-		conf.Searcher = searcher{tavily.New(tavilyKey)}
+		conf.Searcher, conf.Fetcher = searcher{tavily.New(tavilyKey)}, fetcher{}
 	} else {
-		log.Warn("no BACKEND_TAVILY_API_KEY: references cannot be read up on the web")
+		log.Warn("no BACKEND_TAVILY_API_KEY: references cannot be read up on the web, nor a song's words found")
 	}
 	talker := chat.New(conf)
 	suggest := ideas.New(ctx, st, writer, log)

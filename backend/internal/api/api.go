@@ -238,6 +238,12 @@ type Searcher interface {
 	Search(ctx context.Context, query string) ([]SearchResult, error)
 }
 
+// Fetcher reads a web page in full: a search gives only an extract of each page it finds.
+type Fetcher interface {
+	// Fetch returns the page's text.
+	Fetch(ctx context.Context, url string) (string, error)
+}
+
 // CoverName is where a cover's picture lives, below the data directory. ext is "jpg", "png" or "webp".
 func CoverName(coverID, ext string) string { return "covers/" + coverID + "." + ext }
 

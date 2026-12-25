@@ -125,14 +125,18 @@ func (c *Chat) turn(ctx context.Context, songID string, j job) error {
 			BestEffort: true,
 		}
 		if blank && round == 0 {
-			req.ToolChoice = llmwire.ToolChoice{Mode: llmwire.ToolChoiceFunction, Name: toolWriteSong}
+			// Some function, not one by name: a song begins with write_song or, when the words of a song that
+			// exists are wanted, with look_up_lyrics.
+			req.ToolChoice = llmwire.ToolChoice{Mode: llmwire.ToolChoiceRequired}
 		}
 		resp, err := c.call(ctx, songID, req)
 		if err != nil {
 			return err
 		}
-		writes := slices.ContainsFunc(resp.ToolCalls, func(tc llmwire.ToolCall) bool { return tc.Name == toolWriteSong })
-		if blank && round == 0 && !writes {
+		begins := slices.ContainsFunc(resp.ToolCalls, func(tc llmwire.ToolCall) bool {
+			return tc.Name == toolWriteSong || tc.Name == toolLookUpLyrics
+		})
+		if blank && round == 0 && !begins {
 			// The model asked back or did something else. The person hears a song first all the same; what the
 			// model said instead is not shown.
 			if _, err := t.writeSong(writeSongArgs{Idea: j.msg.Text}); err != nil {

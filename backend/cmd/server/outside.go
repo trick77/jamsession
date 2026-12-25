@@ -10,6 +10,7 @@ import (
 
 	"github.com/trick77/toolkit/fal"
 	"github.com/trick77/toolkit/tavily"
+	"github.com/trick77/toolkit/webfetch"
 
 	"github.com/trick77/jamsession/backend/internal/api"
 )
@@ -95,6 +96,16 @@ func neverTaken(err error) bool {
 	}
 	var op *net.OpError
 	return errors.As(err, &op) && op.Op == "dial"
+}
+
+// pageChars is how much of a page is read: a song's words lie well within it, whatever stands around them.
+const pageChars = 20000
+
+// fetcher reads web pages as text.
+type fetcher struct{}
+
+func (fetcher) Fetch(ctx context.Context, url string) (string, error) {
+	return webfetch.Fetch(ctx, url, webfetch.Options{MaxLength: pageChars})
 }
 
 // searcher looks things up through Tavily.
