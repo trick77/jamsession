@@ -135,6 +135,30 @@ test("names: the current title is marked, tapping another takes it", async () =>
   expect(within(stand).getByText("Kurz nach elf")).toBeEnabled();
 });
 
+test("names for the album never rename the song: they go through the conversation", async () => {
+  const { calls } = open(
+    thread({
+      song: song({ album: "Fensterplatz" }),
+      items: [
+        item("names", {
+          data: { what: "album", names: ["Fensterplatz", "Nachtfahrten"] },
+        }),
+      ],
+    }),
+    { "POST /api/songs/s1/messages": () => undefined },
+  );
+  const names = await card("Namen");
+  expect(within(names).getByText("Name für das Album")).toBeInTheDocument();
+  expect(within(names).getByText("Aktuell")).toBeInTheDocument();
+  fireEvent.click(within(names).getByRole("button", { name: "Nachtfahrten" }));
+  await waitFor(() => expect(said(calls)).toHaveLength(1));
+  expect(said(calls)[0]).toEqual({
+    text: "Der Song gehört aufs Album «Nachtfahrten».",
+    marks: [],
+  });
+  expect(callsTo(calls, "POST", "/api/songs/s1/use")).toHaveLength(0);
+});
+
 test("names for the artist are asked for in the conversation", async () => {
   const { calls } = open(
     thread({

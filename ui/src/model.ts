@@ -35,12 +35,12 @@ export function suggestionsOf(item: Item): string[] {
 }
 
 export function namesOf(item: Item): {
-  what: "title" | "artist";
+  what: "title" | "artist" | "album";
   names: string[];
 } {
   const data = parse(item.data);
   return {
-    what: data.what === "artist" ? "artist" : "title",
+    what: data.what === "artist" || data.what === "album" ? data.what : "title",
     names: strings(data.names),
   };
 }
