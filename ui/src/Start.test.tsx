@@ -17,6 +17,7 @@ type Routes = Record<string, (body: unknown) => unknown>;
 const EXTRAS: Routes = {
   "GET /api/artists": () => [],
   "GET /api/sheets": () => [],
+  "GET /api/ideas": () => ({ seq: 0, ideas: [], refreshing: false }),
 };
 const start = (routes: Routes) => serve({ ...EXTRAS, ...routes });
 
@@ -167,17 +168,62 @@ test("von wem: another artist, a new one, or nobody yet", async () => {
   expect(callsTo(calls, "POST", "/api/songs")).toHaveLength(3);
 });
 
-test("an example idea fills the field", async () => {
-  start({ "GET /api/songs": () => [] });
+const ideaButtons = () =>
+  within(screen.getByRole("group", { name: "Ideen zum Antippen" }))
+    .getAllByRole("button")
+    .map((b) => b.textContent);
+
+test("an idea fills the field", async () => {
+  start({
+    "GET /api/songs": () => [],
+    "GET /api/ideas": () => ({
+      seq: 3,
+      ideas: ["Der Hauswart räumt den Estrich", "Für Mara zum Schulanfang"],
+      refreshing: false,
+    }),
+  });
+  render(<App />);
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Für Mara zum Schulanfang" }),
+  );
+  expect(idea()).toHaveValue("Für Mara zum Schulanfang");
+  expect(idea()).toHaveFocus();
+});
+
+test("the ideas of last time stay until the new ones are written", async () => {
+  let written = (_: unknown) => {};
+  const calls = start({
+    "GET /api/songs": () => [],
+    "GET /api/ideas": () => ({ seq: 3, ideas: ["alt"], refreshing: true }),
+    "GET /api/ideas?after=3": () =>
+      new Promise((resolve) => {
+        written = resolve;
+      }),
+  });
+  render(<App />);
+  await screen.findByRole("button", { name: "alt" });
+  await waitFor(() =>
+    expect(callsTo(calls, "GET", "/api/ideas?after=3")).toHaveLength(1),
+  );
+  expect(ideaButtons()).toEqual(["alt"]);
+  written({ seq: 4, ideas: ["neu", "neuer"], refreshing: false });
+  await screen.findByRole("button", { name: "neu" });
+  expect(ideaButtons()).toEqual(["neu", "neuer"]);
+  // Asked for once: the page does not keep waiting for ever newer ones.
+  expect(callsTo(calls, "GET", "/api/ideas?after=3")).toHaveLength(1);
+});
+
+test("without ideas there is no empty row, and fresh ones are not waited for", async () => {
+  const calls = start({ "GET /api/songs": () => [] });
   render(<App />);
   await screen.findByText("Hier sammeln sich deine Songs");
-  const ideas = within(
-    screen.getByRole("group", { name: "Ideen zum Antippen" }),
-  ).getAllByRole("button");
-  expect(ideas).toHaveLength(3);
-  fireEvent.click(ideas[1]);
-  expect(idea()).toHaveValue("Ein Geburtstagslied für Oma Trudi");
-  expect(idea()).toHaveFocus();
+  await waitFor(() =>
+    expect(callsTo(calls, "GET", "/api/ideas")).toHaveLength(1),
+  );
+  expect(
+    screen.queryByRole("group", { name: "Ideen zum Antippen" }),
+  ).not.toBeInTheDocument();
+  expect(calls.filter((c) => c.path.startsWith("/api/ideas?"))).toEqual([]);
 });
 
 test("a library that does not load says so quietly and loads on retry", async () => {

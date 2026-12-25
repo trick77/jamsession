@@ -385,6 +385,22 @@ export function savedSheets(signal?: AbortSignal): Promise<Sheet[]> {
   return request<Sheet[]>("GET", "/api/sheets", undefined, signal);
 }
 
+// What the Start offers to tap: sentences a song can begin from, written by the model.
+export type IdeaSet = {
+  // Counts the sets up; 0 while there is none yet.
+  seq: number;
+  ideas: string[];
+  // A newer set is being written: show these and ask for the ones after seq.
+  refreshing: boolean;
+};
+
+// Without after: the newest set at once. With it: the answer waits until there is a set newer than that one, or
+// the writing ended without one.
+export function ideas(signal?: AbortSignal, after?: number): Promise<IdeaSet> {
+  const path = after === undefined ? "/api/ideas" : `/api/ideas?after=${after}`;
+  return request<IdeaSet>("GET", path, undefined, signal);
+}
+
 export function saveSheet(sheetId: string, saved: boolean): Promise<void> {
   return request<void>("POST", `/api/sheets/${sheetId}/save`, { saved });
 }
