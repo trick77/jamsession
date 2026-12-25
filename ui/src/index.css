@@ -485,6 +485,49 @@
     color: var(--color-hot);
   }
 
+  /* A take's text to read along: its own scrolling block, so following the song never moves the page. */
+  .sung {
+    position: relative;
+    max-height: 232px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    border-radius: 14px;
+    background: var(--color-well);
+    padding: 12px 14px 0;
+    scroll-behavior: smooth;
+  }
+  .sung .ln {
+    padding: 0 8px;
+  }
+  .sung .tag {
+    padding: 0 8px;
+  }
+  /* Sung behind the lead. */
+  .ln.back {
+    padding-left: 22px;
+    color: var(--color-dim);
+    font-size: 16px;
+    font-style: italic;
+  }
+  .ln[aria-current] {
+    background: var(--color-chip);
+    box-shadow: inset 3px 0 0 var(--color-hot);
+    color: var(--color-hot);
+  }
+  /* Not in the take: nothing to jump to. */
+  .ln.off {
+    color: var(--color-faint);
+  }
+  .ln.off:hover {
+    background: none;
+  }
+  .ln.off small {
+    margin-left: 10px;
+    font-family: var(--font-sans);
+    font-size: 12px;
+    white-space: nowrap;
+  }
+
   .steps {
     display: grid;
     gap: 4px;
@@ -587,7 +630,7 @@
     gap: 8px;
   }
   .why p {
-    flex: 1 1 200px;
+    flex: 1 1 170px;
   }
   .rate {
     display: flex;
@@ -910,6 +953,35 @@
   .now-t:hover {
     color: var(--color-ink);
   }
+  .now-w {
+    display: grid;
+    min-width: 0;
+  }
+  /* The line being sung, under the title; the row keeps its height between two lines. */
+  .now-l {
+    min-height: 18px;
+    overflow: hidden;
+    color: var(--color-ink);
+    font-family: var(--font-serif);
+    font-size: 14px;
+    line-height: 18px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  /* The words take the room, so a longer line does not push the bar around. */
+  .now.words {
+    border-radius: 26px;
+  }
+  .now.words .now-w {
+    flex: 1 1 0;
+  }
+  .now.words .now-t {
+    font-size: 13px;
+    line-height: 18px;
+  }
+  .now.words .now-bar {
+    flex: 0 1 120px;
+  }
   .now-bar {
     flex: 1 1 60px;
     min-width: 40px;
@@ -981,6 +1053,13 @@
       gap: 2px;
       height: 40px;
     }
+    /* The line needs the width more than the bar does. */
+    .now.words .now-bar {
+      flex-basis: 40px;
+    }
+    .now {
+      gap: 10px;
+    }
     .tiles {
       grid-template-columns: repeat(2, 1fr);
     }
@@ -1004,5 +1083,8 @@
   .tile,
   .meter i {
     transition: none;
+  }
+  .sung {
+    scroll-behavior: auto;
   }
 }

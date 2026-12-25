@@ -3,6 +3,7 @@ import type {
   Cover,
   Item,
   ItemKind,
+  Line,
   Lyrics,
   Recording,
   Sheet,
@@ -136,6 +137,10 @@ export function take(id: string, over: Partial<Take> = {}): Take {
     seconds: 192,
     rating: 0,
     reason: "",
+    align: "",
+    lines: [],
+    fidelity: -1,
+    extra: -1,
     hasAudio: true,
     createdAt: NEVER,
     ...over,
@@ -151,6 +156,8 @@ export function recording(over: Partial<Recording> = {}): Recording {
     status: "done",
     createdAt: NEVER,
     finishedAt: NEVER,
+    sourceTakeId: "",
+    keepSeconds: 0,
     takes: [
       take("t1", { reason: "singt den ganzen Text" }),
       take("t2", { seconds: 188, reason: "lässt eine Zeile aus" }),
@@ -159,6 +166,54 @@ export function recording(over: Partial<Recording> = {}): Recording {
     ...over,
   };
 }
+
+export function line(index: number, over: Partial<Line> = {}): Line {
+  return {
+    index,
+    text: `Zeile ${index}`,
+    section: "Verse 1",
+    backing: false,
+    state: "sure",
+    start: 0,
+    end: 0,
+    ...over,
+  };
+}
+
+// BODY_1 as a take sings it: the chorus has a backing line behind the lead, verse 2 loses its last line.
+export const LINES: Line[] = [
+  line(1, { text: "Gleis sieben, kurz nach elf", start: 12, end: 16 }),
+  line(2, {
+    text: "Der Kaffee kalt, die Stadt wird klein",
+    state: "unsure",
+    start: 17,
+    end: 22,
+  }),
+  line(5, {
+    text: "Nachtzug nach Chur",
+    section: "Chorus",
+    start: 40,
+    end: 45,
+  }),
+  line(6, {
+    text: "(nach Chur)",
+    section: "Chorus",
+    backing: true,
+    start: 43,
+    end: 45,
+  }),
+  line(9, {
+    text: "Ein Fremder summt ein altes Lied",
+    section: "Verse 2",
+    start: 70,
+    end: 75,
+  }),
+  line(11, {
+    text: "Draussen ziehen Dörfer ohne Namen",
+    section: "Verse 2",
+    state: "unsung",
+  }),
+];
 
 let seq = 0;
 

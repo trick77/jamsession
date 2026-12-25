@@ -1,4 +1,13 @@
-import type { Cover, Item, Mark, Recording, Song, Take, Thread } from "./api";
+import type {
+  Cover,
+  Item,
+  Line,
+  Mark,
+  Recording,
+  Song,
+  Take,
+  Thread,
+} from "./api";
 import type { Facts } from "./format";
 
 function parse(text: string): Record<string, unknown> {
@@ -59,6 +68,54 @@ export function planOf(take: Take): Facts {
     keyscale: typeof plan.keyscale === "string" ? plan.keyscale : undefined,
     beats: typeof plan.beats === "number" ? plan.beats : undefined,
   };
+}
+
+// The take a recording's card shows first: the one the server gave a reason, the first of them when there are
+// several, else the first. The server marks its pick this way and never reorders the takes.
+export function leadTake(takes: Take[]): Take | undefined {
+  return takes.find((t) => t.reason !== "") ?? takes[0];
+}
+
+// A take whose lines are still being listened for.
+export function isListening(take: Take): boolean {
+  return take.align === "queued" || take.align === "running";
+}
+
+// A line the take sings at a known place.
+export function isTimed(line: Line): boolean {
+  return line.state !== "unsung" && line.end > 0;
+}
+
+// How long a line stays the current one after its end while nothing else is sung: a breath between two lines
+// does not blank it, an instrumental part does.
+export const LINGER_SECONDS = 4;
+
+// The line being sung at the given second of a take, or the one just sung; null before the first, in a longer
+// gap and after the last. Of two lines sung at once the lead counts, not the backing; of two that began
+// together, the later in the text.
+export function lineAt(lines: Line[], time: number): Line | null {
+  let sung: Line | null = null;
+  let last: Line | null = null;
+  for (const line of lines) {
+    if (!isTimed(line) || line.start > time) continue;
+    if (time < line.end) {
+      if (
+        !sung ||
+        (sung.backing && !line.backing) ||
+        (sung.backing === line.backing && line.start >= sung.start)
+      ) {
+        sung = line;
+      }
+    } else if (
+      !last ||
+      line.end > last.end ||
+      (line.end === last.end && (last.backing || !line.backing))
+    ) {
+      last = line;
+    }
+  }
+  if (sung) return sung;
+  return last && time - last.end < LINGER_SECONDS ? last : null;
 }
 
 export function isActive(recording: Recording): boolean {
