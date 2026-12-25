@@ -11,3 +11,9 @@ ALTER TABLE takes ADD COLUMN extra REAL NOT NULL DEFAULT -1;
 -- A recording that keeps the beginning of a take and records the rest again ("ab hier neu").
 ALTER TABLE recordings ADD COLUMN source_take_id TEXT NOT NULL DEFAULT '';
 ALTER TABLE recordings ADD COLUMN keep_seconds REAL NOT NULL DEFAULT 0;
+-- The music model that recorded the takes, as the worker names it; '' while unknown. Only some models can record
+-- on from a point.
+ALTER TABLE recordings ADD COLUMN model TEXT NOT NULL DEFAULT '';
+-- The take of this recording that the queue itself made the song's current one; '' when it made none, or when the
+-- user has chosen a take since. Only while it is set may the ranking move the song's current take.
+ALTER TABLE recordings ADD COLUMN led TEXT NOT NULL DEFAULT '';

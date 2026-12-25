@@ -27,7 +27,20 @@
 // An error is {"error": "..."} with a status of 400 and above; the text is for the log, the UI shows its own.
 package api
 
-import "context"
+import (
+	"context"
+	"errors"
+)
+
+// What a Recorder turns a retake down with; the caller says so instead of failing.
+var (
+	// ErrNoTake is a take nothing can be recorded on from: not the song's, not finished, or without audio.
+	ErrNoTake = errors.New("no finished take of the song by that id")
+	// ErrOutside is a point to record on from that does not lie inside the take.
+	ErrOutside = errors.New("the point lies outside the take")
+	// ErrNoRetake is a take whose music model cannot continue from a point.
+	ErrNoRetake = errors.New("the music model cannot continue this take from a point")
+)
 
 // NewSong starts a song from its first message.
 type NewSong struct {
@@ -137,6 +150,7 @@ type Recorder interface {
 	Record(ctx context.Context, songID, lyricsID, styleID string, count int) (string, error)
 	// Retake queues takes that keep the first seconds of that take and record the rest again, from the versions
 	// the take was recorded from, and returns the new recording's id. It adds the recording's card itself.
+	// ErrNoTake, ErrOutside and ErrNoRetake are its refusals.
 	Retake(ctx context.Context, songID, takeID string, seconds float64, count int) (string, error)
 	// Cancel stops the song's queued and running recordings.
 	Cancel(ctx context.Context, songID string) error

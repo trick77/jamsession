@@ -56,14 +56,14 @@ func scanRecording(rows *sql.Rows) (Recording, error) {
 	var r Recording
 	var created, finished int64
 	err := rows.Scan(&r.ID, &r.SongID, &r.LyricsID, &r.StyleID, &r.Status, &r.Error, &created, &finished,
-		&r.SourceTakeID, &r.KeepSeconds)
+		&r.SourceTakeID, &r.KeepSeconds, &r.Model, &r.Led)
 	r.CreatedAt, r.FinishedAt = fromMillis(created), fromMillis(finished)
 	r.Takes = []Take{}
 	return r, err
 }
 
 const recordingColumns = `id, song_id, lyrics_id, style_id, status, error, created_at, finished_at, source_take_id,
-	keep_seconds`
+	keep_seconds, model, led`
 
 func scanTake(rows *sql.Rows) (Take, error) {
 	var t Take
@@ -235,6 +235,74 @@ func (s *Store) FinishRecording(ctx context.Context, id, status, errText string)
 	_, err := s.db.ExecContext(ctx,
 		`UPDATE recordings SET status = ?, error = ?, finished_at = ? WHERE id = ? AND status IN (?, ?)`,
 		status, errText, s.stamp().UnixMilli(), id, RecordingQueued, RecordingRunning)
+	return err
+}
+
+// SetRecordingModel stores the music model that records the recording's takes.
+func (s *Store) SetRecordingModel(ctx context.Context, id, model string) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE recordings SET model = ? WHERE id = ?`, model, id)
+	if err != nil {
+		return err
+	}
+	return affected(res)
+}
+
+// LeadTake makes a take of that recording the song's current one as the queue's own pick, and remembers it as
+// such: until the user chooses a take (UseTake), MoveLead may still replace it. ErrNotFound when the take is not
+// one of the recording's.
+func (s *Store) LeadTake(ctx context.Context, recordingID, takeID string) error {
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		var songID string
+		err := tx.QueryRowContext(ctx, `SELECT song_id FROM takes WHERE id = ? AND recording_id = ?`, takeID, recordingID).Scan(&songID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		return s.lead(ctx, tx, songID, recordingID, takeID)
+	})
+}
+
+// MoveLead is LeadTake only while the song's current take is still the one the queue picked from that recording:
+// false, and nothing changed, when the queue picked none of it, the user has chosen since, or that take already
+// leads. Checked and written in one transaction, so a choice the user makes meanwhile is never overwritten.
+func (s *Store) MoveLead(ctx context.Context, recordingID, takeID string) (bool, error) {
+	moved := false
+	err := s.tx(ctx, func(tx *sql.Tx) error {
+		var songID string
+		err := tx.QueryRowContext(ctx,
+			`SELECT t.song_id FROM takes t
+			 JOIN recordings r ON r.id = t.recording_id
+			 JOIN songs s ON s.id = t.song_id
+			 WHERE t.id = ? AND r.id = ? AND r.led <> '' AND r.led <> t.id AND s.take_id = r.led`,
+			takeID, recordingID).Scan(&songID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		moved = true
+		return s.lead(ctx, tx, songID, recordingID, takeID)
+	})
+	return moved && err == nil, err
+}
+
+// lead makes the take the song's current one and the one its recording led the song with; no other recording of
+// the song leads it any more.
+func (s *Store) lead(ctx context.Context, tx *sql.Tx, songID, recordingID, takeID string) error {
+	res, err := tx.ExecContext(ctx, `UPDATE songs SET take_id = ?, updated_at = ? WHERE id = ?`,
+		takeID, s.stamp().UnixMilli(), songID)
+	if err != nil {
+		return err
+	}
+	if err := affected(res); err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx,
+		`UPDATE recordings SET led = CASE WHEN id = ?1 THEN ?2 ELSE '' END WHERE song_id = ?3 AND (id = ?1 OR led <> '')`,
+		recordingID, takeID, songID)
 	return err
 }
 

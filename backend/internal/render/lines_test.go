@@ -178,9 +178,9 @@ func TestLines_NoAligner_NotQueued(t *testing.T) {
 			t.Fatalf("take %+v, want nothing pending without an aligner", take)
 		}
 	}
-	// The worker was asked whether it can listen, once per take, and said no.
-	if n := r.w.infoCount(); n != 2 {
-		t.Fatalf("info calls %d, want 2", n)
+	// The worker was asked for its model once, and whether it can listen once per take, and said no.
+	if n := r.w.infoCount(); n != 3 {
+		t.Fatalf("info calls %d, want 3", n)
 	}
 	// One that appears later is used from then on.
 	r.w.setInfo(func(i *workerapi.Info) { i.Lines = true })
@@ -483,16 +483,243 @@ func TestReasons_SetWhenTheRecordingIsCancelled(t *testing.T) {
 	id := r.record(2)
 	r.waitSent(id)
 	r.w.finish("w1", "one")
-	r.entered()
-	r.answer(workerapi.Alignment{Fidelity: 1}, nil)
 	first := r.recording(id).Takes[0]
-	r.waitAlign(first.ID, store.AlignDone)
-	// The second take never ends by itself; the cancel ends the waiting for it.
+	r.waitAlign(first.ID, store.AlignQueued)
+	// The second take never ends by itself; the cancel ends the waiting for it, and the Mac is free to listen.
 	if err := r.q.Cancel(t.Context(), r.song.ID); err != nil {
 		t.Fatal(err)
 	}
-	if got := r.take(first.ID); got.Reason != reasonWhole {
-		t.Fatalf("reason %q after the cancel, want %q", got.Reason, reasonWhole)
+	if ref := r.entered(); ref != "w1" {
+		t.Fatalf("listening to %q after the cancel, want w1", ref)
+	}
+	r.answer(workerapi.Alignment{Fidelity: 1}, nil)
+	waittest.For(t, "the first take leading", func() bool { return r.take(first.ID).Reason == reasonWhole })
+	// Nobody picked a take of a recording that was cancelled, so none is moved either.
+	if got := r.currentTake(); got != "" {
+		t.Fatalf("current take %q after the cancel, want none", got)
+	}
+}
+
+func TestListenLanguage(t *testing.T) {
+	for code, want := range map[string]string{
+		"de":         "de",
+		"DE":         "de",
+		" en ":       "en",
+		"deu":        "de",
+		"GER":        "de",
+		"eng":        "en",
+		"fra":        "fr",
+		"fre":        "fr",
+		"ita":        "it",
+		"spa":        "es",
+		"por":        "pt",
+		"nld":        "nl",
+		"dut":        "nl",
+		"pt-BR":      "pt-BR",
+		"PT-br":      "pt-br",
+		"por-BR":     "pt-BR",
+		"de_CH":      "de-CH",
+		"zh-Hant-TW": "zh-Hant-TW",
+		"es-419":     "es-419",
+		// Three letters the table does not know are a code all the same.
+		"gsw": "gsw",
+		// A region that is none goes, the language stays.
+		"de-":      "de",
+		"de-C H":   "de",
+		"de--CH":   "de",
+		"":         anyLanguage,
+		"   ":      anyLanguage,
+		"auto":     anyLanguage,
+		"German":   anyLanguage,
+		"d":        anyLanguage,
+		"d3":       anyLanguage,
+		"dé":       anyLanguage,
+		"-CH":      anyLanguage,
+		"unknown":  anyLanguage,
+		"de, en":   anyLanguage,
+		"deutsch ": anyLanguage,
+	} {
+		if got := listenLanguage(code); got != want {
+			t.Errorf("listenLanguage(%q) = %q, want %q", code, got, want)
+		}
+	}
+}
+
+func TestLines_LanguageNobodyCanName_Detected(t *testing.T) {
+	r := newLinesRig(t)
+	for i, tc := range []struct{ stored, sent string }{
+		{"", anyLanguage},
+		{"Schweizerdeutsch", anyLanguage},
+		{"DEU", "de"},
+		{"pt_BR", "pt-BR"},
+	} {
+		lyrics, err := r.st.AddLyrics(t.Context(), r.song.ID, "[verse]\nDer Zug rollt an", tc.stored)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.lyrics = lyrics
+		take := r.done(1).Takes[0]
+		r.entered()
+		if got := r.w.listened()[i].req.Language; got != tc.sent {
+			t.Fatalf("language %q sent as %q, want %q", tc.stored, got, tc.sent)
+		}
+		r.answer(workerapi.Alignment{Fidelity: 1}, nil)
+		r.waitAlign(take.ID, store.AlignDone)
+	}
+}
+
+func TestLines_NotWhileARecordingRenders(t *testing.T) {
+	r := newLinesRig(t)
+	id := r.record(2)
+	r.waitSent(id)
+	r.w.finish("w1", "one")
+	first := r.recording(id).Takes[0]
+	r.waitAlign(first.ID, store.AlignQueued)
+	// The second take is polled on: the listening loop was woken for the first long ago, and left it waiting.
+	polled := r.w.pollCount("w2")
+	waittest.For(t, "polls of the second", func() bool { return r.w.pollCount("w2") >= polled+3 })
+	if got := r.w.listened(); len(got) != 0 {
+		t.Fatalf("listenings %+v while the recording renders, want none", got)
+	}
+	if got := r.take(first.ID); got.Align != store.AlignQueued {
+		t.Fatalf("listening %q while the recording renders, want it waiting", got.Align)
+	}
+
+	// The end of the recording is what wakes the loop: nothing else happens from here on.
+	r.w.finish("w2", "two")
+	rec := r.waitStatus(id, store.RecordingDone)
+	for _, want := range []string{"w1", "w2"} {
+		if ref := r.entered(); ref != want {
+			t.Fatalf("listening to %q, want %q", ref, want)
+		}
+		r.answer(workerapi.Alignment{Fidelity: 1}, nil)
+	}
+	for _, take := range rec.Takes {
+		r.waitAlign(take.ID, store.AlignDone)
+	}
+}
+
+func TestLines_WorkerRenders_WaitedForWithoutEnd(t *testing.T) {
+	r := newRig(t)
+	r.w.info.Lines = true
+	// Asked more often than a listening may run out of time: the worker's 503 passes by itself.
+	r.o.MaxTries = 2
+	r.q = r.queue()
+	r.run(r.q)
+	take := r.done(1).Takes[0]
+	for range 5 {
+		r.entered()
+		r.answer(workerapi.Alignment{}, &StatusError{Code: 503, Message: "the Mac renders"})
+	}
+	r.entered()
+	if got := r.take(take.ID); got.Align != store.AlignRunning {
+		t.Fatalf("listening %q after the worker's 503s, want it asked again", got.Align)
+	}
+	r.answer(workerapi.Alignment{Fidelity: 0.5}, nil)
+	if got := r.waitAlign(take.ID, store.AlignDone); got.Fidelity != 0.5 {
+		t.Fatalf("take %+v", got)
+	}
+	if n := len(r.w.listened()); n != 6 {
+		t.Fatalf("listenings %d, want 5 not taken and 1 answered", n)
+	}
+}
+
+func TestCurrentTake_FollowsTheRanking(t *testing.T) {
+	r := newLinesRig(t)
+	rec := r.done(3)
+	// Nobody has listened yet: the first take counts, as the queue's own pick.
+	if got := r.currentTake(); got != rec.Takes[0].ID || rec.Led != rec.Takes[0].ID {
+		t.Fatalf("current take %q, led %q, want the first take %q for both", got, rec.Led, rec.Takes[0].ID)
+	}
+	leader := rec.Takes[2].ID
+	told := r.announced(func() bool {
+		song, err := r.st.Song(context.Background(), r.song.ID)
+		return err == nil && song.TakeID == leader
+	})
+	found := map[string]workerapi.Alignment{
+		"w1": {Fidelity: 0.8, Extra: 0},
+		"w2": {Fidelity: 1, Extra: 0.2},
+		"w3": {Fidelity: 1, Extra: 0.1},
+	}
+	for range 3 {
+		r.answer(found[r.entered()], nil)
+	}
+	waittest.Done(t, "the new current take told to the page", told)
+	if got := r.recording(rec.ID); got.Led != leader || got.Takes[2].Reason != reasonWhole {
+		t.Fatalf("recording %+v, want it to lead with its third take", got)
+	}
+	// Settled: asking again moves nothing.
+	if changed, err := r.q.rank(t.Context(), rec.ID); err != nil || changed || r.currentTake() != leader {
+		t.Fatalf("rank again: %v, %v, current take %q", changed, err, r.currentTake())
+	}
+
+	// A later recording does not take the song over, whatever its takes sing.
+	later := r.done(1)
+	if ref := r.entered(); ref != "w4" {
+		t.Fatalf("listening to %q, want w4", ref)
+	}
+	r.answer(workerapi.Alignment{Fidelity: 1}, nil)
+	waittest.For(t, "the later take leading its recording", func() bool { return r.take(later.Takes[0].ID).Reason == reasonWhole })
+	if got := r.currentTake(); got != leader {
+		t.Fatalf("current take %q after a later recording, want %q kept", got, leader)
+	}
+}
+
+func TestCurrentTake_UserChose_RankingLeavesIt(t *testing.T) {
+	for name, chosen := range map[string]int{
+		// "Übernehmen" on the very take the queue had picked makes it the user's.
+		"the take the queue picked": 0,
+		"another take":              1,
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newLinesRig(t)
+			rec := r.done(3)
+			if err := r.st.UseTake(t.Context(), r.song.ID, rec.Takes[chosen].ID); err != nil {
+				t.Fatal(err)
+			}
+			leader := rec.Takes[2].ID
+			// The notification that follows the ranking: by then it had its chance to move the take.
+			ranked := r.announced(func() bool {
+				take, err := r.st.Take(context.Background(), leader)
+				return err == nil && take.Reason != ""
+			})
+			found := map[string]workerapi.Alignment{
+				"w1": {Fidelity: 0.8, Extra: 0},
+				"w2": {Fidelity: 1, Extra: 0.2},
+				"w3": {Fidelity: 1, Extra: 0.1},
+			}
+			for range 3 {
+				r.answer(found[r.entered()], nil)
+			}
+			waittest.Done(t, "the ranking told to the page", ranked)
+			if got := r.currentTake(); got != rec.Takes[chosen].ID {
+				t.Fatalf("current take %q after the ranking, want the user's %q", got, rec.Takes[chosen].ID)
+			}
+			if got := r.recording(rec.ID).Led; got != "" {
+				t.Fatalf("led %q, want none once the user chose", got)
+			}
+		})
+	}
+}
+
+func TestCurrentTake_PickedAfterTheRanking_Follows(t *testing.T) {
+	// No aligner now, but the second take was listened to before the recording ends: the pick made at its end is
+	// measured against reasons that stand already.
+	r := newRig(t)
+	r.run(r.q)
+	id := r.record(2)
+	r.waitSent(id)
+	if err := r.st.SetLines(t.Context(), r.recording(id).Takes[1].ID, nil, 0.9, 0.3); err != nil {
+		t.Fatal(err)
+	}
+	r.w.finish("w1", "one")
+	r.w.finish("w2", "two")
+	rec := r.waitStatus(id, store.RecordingDone)
+	if rec.Takes[1].Reason != reasonMost {
+		t.Fatalf("reasons %q and %q, want the second to lead", rec.Takes[0].Reason, rec.Takes[1].Reason)
+	}
+	if got := r.currentTake(); got != rec.Takes[1].ID || rec.Led != rec.Takes[1].ID {
+		t.Fatalf("current take %q, led %q, want the leader %q", got, rec.Led, rec.Takes[1].ID)
 	}
 }
 

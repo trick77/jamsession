@@ -261,8 +261,9 @@ func TestOpen_BeforeLines(t *testing.T) {
 	clock(s)
 
 	rec := must[Thread](t)(s.Thread(ctx, "s1")).Recordings[0]
-	if rec.SourceTakeID != "" || rec.KeepSeconds != 0 || rec.Status != RecordingDone || len(rec.Takes) != 1 {
-		t.Fatalf("recording: %#v, want its old values and no source", rec)
+	if rec.SourceTakeID != "" || rec.KeepSeconds != 0 || rec.Model != "" || rec.Led != "" ||
+		rec.Status != RecordingDone || len(rec.Takes) != 1 {
+		t.Fatalf("recording: %#v, want its old values, no source, no model and no take it led with", rec)
 	}
 	take := rec.Takes[0]
 	if take.Align != AlignNone || take.Fidelity != -1 || take.Extra != -1 || take.Lines == nil || len(take.Lines) != 0 {

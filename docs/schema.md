@@ -166,6 +166,8 @@ Go types:
 | `finished_at` | INTEGER | no | `0` |  |
 | `source_take_id` | TEXT | no | `''` |  |
 | `keep_seconds` | REAL | no | `0` |  |
+| `model` | TEXT | no | `''` |  |
+| `led` | TEXT | no | `''` |  |
 
 Foreign keys:
 
@@ -451,6 +453,8 @@ erDiagram
         INTEGER finished_at
         TEXT source_take_id
         REAL keep_seconds
+        TEXT model
+        TEXT led
     }
     runs {
         TEXT id PK
