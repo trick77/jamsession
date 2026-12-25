@@ -88,10 +88,12 @@ test("the thread shows what was said, in order, and the Stand what counts", asyn
     screen.getAllByRole("article").map((a) => a.getAttribute("aria-label")),
   ).toEqual(["Text", "Stil", "Aufnahme"]);
   // The page takes the artist's hue and arrives at the end of the thread.
-  expect(document.documentElement.style.getPropertyValue("--hue")).toBe(
-    String(hueOf("Nachtzug")),
+  await waitFor(() =>
+    expect(document.documentElement.style.getPropertyValue("--hue")).toBe(
+      String(hueOf("Nachtzug")),
+    ),
   );
-  expect(window.scrollTo).toHaveBeenCalled();
+  await waitFor(() => expect(window.scrollTo).toHaveBeenCalled());
   // No names card, so the title leads nowhere; a part jumps to its card.
   expect(within(stand).getByText("Nachtzug nach Chur")).toBeDisabled();
   fireEvent.click(within(stand).getByRole("button", { name: /Stil/ }));
@@ -155,8 +157,10 @@ test("names for the artist are asked for in the conversation", async () => {
     marks: [],
   });
   // Without an artist the page takes the song's own hue.
-  expect(document.documentElement.style.getPropertyValue("--hue")).toBe(
-    String(hueOf("s1")),
+  await waitFor(() =>
+    expect(document.documentElement.style.getPropertyValue("--hue")).toBe(
+      String(hueOf("s1")),
+    ),
   );
 });
 
