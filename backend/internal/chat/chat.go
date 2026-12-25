@@ -26,6 +26,11 @@ type Store interface {
 	Song(ctx context.Context, id string) (store.Song, error)
 	Songs(ctx context.Context) ([]store.Song, error)
 	Artists(ctx context.Context) ([]store.Artist, error)
+	Artist(ctx context.Context, id string) (store.Artist, error)
+	Albums(ctx context.Context, artistID string) ([]store.Album, error)
+	SetAlbum(ctx context.Context, songID, title string) error
+	AddSheet(ctx context.Context, sh store.Sheet) (store.Sheet, error)
+	SavedSheets(ctx context.Context) ([]store.Sheet, error)
 	Thread(ctx context.Context, songID string) (store.Thread, error)
 	AddItem(ctx context.Context, it store.Item) (store.Item, error)
 	AddLyrics(ctx context.Context, songID, body, language string) (store.Lyrics, error)
@@ -40,12 +45,14 @@ type Store interface {
 	AddRun(ctx context.Context, r store.Run) error
 }
 
-// Studio writes lyrics, styles and names. *studio.Studio is one.
+// Studio writes lyrics, styles, names, style sheets and what a cover shows. *studio.Studio is one.
 type Studio interface {
 	Draft(ctx context.Context, req studio.DraftRequest) (studio.Draft, error)
 	RewriteLyrics(ctx context.Context, req studio.LyricsRequest) (studio.Lyrics, error)
 	ChangeStyle(ctx context.Context, req studio.StyleRequest) (store.Style, error)
 	SuggestNames(ctx context.Context, req studio.NamesRequest) ([]string, error)
+	StyleSheet(ctx context.Context, req studio.SheetRequest) (studio.Sheet, error)
+	CoverBrief(ctx context.Context, req studio.CoverBriefRequest) (api.CoverRequest, error)
 }
 
 // LLM is the language model that holds the conversation. *llmwire.Client is one.
@@ -53,12 +60,18 @@ type LLM interface {
 	Chat(ctx context.Context, req llmwire.ChatRequest) (*llmwire.ChatResponse, []llmwire.Warning, error)
 }
 
-// Config is what a Chat is built from. Every field but Log is required.
+// Config is what a Chat is built from. Every field but Log, Painter and Searcher is required.
 type Config struct {
 	Store    Store
 	Studio   Studio
 	Recorder api.Recorder
 	Notifier api.Notifier
+	// Painter makes the covers; nil where there is no image service. The conversation then says that covers are
+	// not to be had and goes on.
+	Painter api.Painter
+	// Searcher is the web search behind "in the style of"; nil where there is none. A style sheet is then written
+	// from what the writing model knows.
+	Searcher api.Searcher
 	// LLM holds the conversation with the model of the registry id Model.
 	LLM   LLM
 	Model string
@@ -82,6 +95,8 @@ type Chat struct {
 	studio Studio
 	rec    api.Recorder
 	notify api.Notifier
+	paint  api.Painter  // nil without an image service
+	search api.Searcher // nil without a web search
 	llm    LLM
 	model  string
 	log    *slog.Logger
@@ -121,6 +136,7 @@ func New(cfg Config) *Chat {
 	base, stop := context.WithCancel(context.Background())
 	return &Chat{
 		store: cfg.Store, studio: cfg.Studio, rec: cfg.Recorder, notify: cfg.Notifier,
+		paint: cfg.Painter, search: cfg.Searcher,
 		llm: cfg.LLM, model: cfg.Model, log: cfg.Log,
 		base: base, stop: stop, lines: map[string]*line{},
 	}

@@ -515,7 +515,7 @@ func TestSuggestNames(t *testing.T) {
 	}
 
 	s, llm, _ = newStudio()
-	if _, err := s.SuggestNames(t.Context(), NamesRequest{What: "album"}); err == nil {
+	if _, err := s.SuggestNames(t.Context(), NamesRequest{What: "genre"}); err == nil {
 		t.Error("an unknown kind was accepted")
 	}
 	if llm.calls() != 0 {

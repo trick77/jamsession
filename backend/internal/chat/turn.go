@@ -33,10 +33,43 @@ type turn struct {
 	job    job
 
 	// acted is set once a function changed something, wrote is set by write_song, recorded by a recording
-	// started: each of the latter two happens once per turn at most.
+	// started, painted by a cover started: each of the latter three happens once per turn at most.
 	acted    bool
 	wrote    bool
 	recorded bool
+	painted  bool
+}
+
+// around is what the model is shown beside the thread: the song's artist, where their profile says anything, and
+// the style sheets the user kept.
+type around struct {
+	artist store.Artist
+	saved  []store.Sheet
+}
+
+// around reads what stands beside the thread.
+func (t *turn) around(th store.Thread) (around, error) {
+	artist, err := t.artist(th)
+	if err != nil {
+		return around{}, err
+	}
+	saved, err := t.c.store.SavedSheets(t.ctx)
+	if err != nil {
+		return around{}, err
+	}
+	return around{artist: artist, saved: saved}, nil
+}
+
+// artist is the artist the song goes under; the zero artist for a song without one.
+func (t *turn) artist(th store.Thread) (store.Artist, error) {
+	if th.Song.ArtistID == "" {
+		return store.Artist{}, nil
+	}
+	a, err := t.c.store.Artist(t.ctx, th.Song.ArtistID)
+	if errors.Is(err, store.ErrNotFound) {
+		return store.Artist{}, nil
+	}
+	return a, err
 }
 
 // turn answers one message: it shows the model the song and the conversation, runs what the model asks for, and
@@ -47,11 +80,15 @@ func (c *Chat) turn(ctx context.Context, songID string, j job) error {
 		return err
 	}
 	t := &turn{c: c, ctx: ctx, songID: songID, job: j}
+	ar, err := t.around(th)
+	if err != nil {
+		return err
+	}
 	// A song with nothing written is heard first: the model is held to writing it.
 	blank := len(th.Lyrics) == 0 && len(th.Styles) == 0
 
 	msgs := append([]llmwire.Message{llmwire.System(system)}, history(th, j.item)...)
-	msgs = append(msgs, llmwire.User(lastMessage(th, j)))
+	msgs = append(msgs, llmwire.User(lastMessage(th, ar, j)))
 
 	for round := range maxRounds {
 		if err := ctx.Err(); err != nil {
@@ -193,13 +230,13 @@ func history(th store.Thread, cur store.Item) []llmwire.Message {
 
 // lastMessage is the message being answered as the model reads it: the words, what they point at, and the song as
 // it stands.
-func lastMessage(th store.Thread, j job) string {
+func lastMessage(th store.Thread, ar around, j job) string {
 	var b strings.Builder
 	b.WriteString(j.msg.Text)
 	if p := pointing(th, j.msg.Marks); p != "" {
 		b.WriteString("\n\n" + p)
 	}
-	b.WriteString("\n\n" + stand(th))
+	b.WriteString("\n\n" + stand(th, ar))
 	return b.String()
 }
 
