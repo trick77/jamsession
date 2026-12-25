@@ -98,7 +98,7 @@ func (a *fakeAligner) installed(t *testing.T) func(*Config, *rig) {
 
 var linesRequest = workerapi.AlignRequest{Lyrics: "[Verse 1]\nEin Lied\n(ooh)\n", Language: "de"}
 
-func TestLinesUsesTheSeparationThatIsThere(t *testing.T) {
+func TestLines(t *testing.T) {
 	a := newFakeAligner()
 	a.out = `{"version":1,"language":"de","seconds":119.99,"fidelity":0.93,"extra":0.04,"lines":[
 		{"index":1,"text":"Ein Lied","section":"Verse 1","backing":false,"state":"sure","start":12.48,"end":16.1,"score":0.81,"heard":"ein lied"},
@@ -107,8 +107,7 @@ func TestLinesUsesTheSeparationThatIsThere(t *testing.T) {
 		{"index":4,"text":"Und noch eins","section":"","backing":false,"state":"unsure","start":23,"end":25}]}
 `
 	g := newRig(t, a.installed(t))
-	g.music.add(idA, &fakeSong{status: "complete", flac: []byte("whole song"),
-		stems: &fakeStems{status: "complete", vocals: []byte("vocal track")}})
+	g.music.add(idA, &fakeSong{status: "complete", flac: []byte("whole song")})
 
 	status, raw, _ := g.do(http.MethodPost, workerapi.LinesPath(idA), linesRequest)
 	if status != 200 {
@@ -128,97 +127,44 @@ func TestLinesUsesTheSeparationThatIsThere(t *testing.T) {
 	if !bytes.Contains(raw, []byte(`"state":"unsung"}`)) {
 		t.Errorf("the unsung line carries times: %s", raw)
 	}
-	wantRun := heard{audio: "vocal track", lyrics: linesRequest.Lyrics, language: "de", absolute: true}
+	// The whole song, never a stem of it.
+	wantRun := heard{audio: "whole song", lyrics: linesRequest.Lyrics, language: "de", absolute: true}
 	if runs := a.heard(); len(runs) != 1 || runs[0] != wantRun {
 		t.Errorf("the aligner got %+v, want %+v", runs, wantRun)
 	}
-	if n := g.music.count("POST /api/sessions/" + idA + "/stems"); n != 0 {
-		t.Errorf("%d separations started, want none: there is one", n)
+	if n := g.music.count("GET /api/sessions/" + idA + "/flac"); n != 1 {
+		t.Errorf("the whole song fetched %d times, want once", n)
 	}
 	if got := leftovers(t, g.tmp); len(got) != 0 {
 		t.Errorf("temp directory afterwards: %v, want it empty", got)
+	}
+	if !lockFree(g.lock) {
+		t.Error("the render lock is held after the answer")
 	}
 	status, raw, _ = g.do(http.MethodGet, workerapi.PathInfo, nil)
-	if info := mustJSON[workerapi.Info](t, raw); status != 200 || !info.Lines {
-		t.Errorf("info: %d %+v, want lines", status, info)
+	if info := mustJSON[workerapi.Info](t, raw); status != 200 || !info.Lines || info.Busy {
+		t.Errorf("info: %d %+v, want lines and not busy", status, info)
 	}
 }
 
-func TestLinesSeparatesFirst(t *testing.T) {
+// TestLinesLanguageFoundByTheAligner: "auto" is no code, and passed on as it is.
+func TestLinesLanguageFoundByTheAligner(t *testing.T) {
 	a := newFakeAligner()
 	g := newRig(t, a.installed(t))
-	// The separation is done on the third look at it.
-	g.music.add(idA, &fakeSong{status: "stopped", flac: []byte("whole song"),
-		stems: &fakeStems{vocals: []byte("vocal track"), after: 3}})
-
-	status, raw, _ := g.do(http.MethodPost, workerapi.LinesPath(idA), linesRequest)
-	if status != 200 {
-		t.Fatalf("lines: %d %s", status, raw)
+	g.music.add(idA, &fakeSong{status: "complete", flac: []byte("whole song")})
+	for _, language := range []string{"auto", "pt-BR"} {
+		req := workerapi.AlignRequest{Lyrics: "Ein Lied\n", Language: language}
+		if status, raw, _ := g.do(http.MethodPost, workerapi.LinesPath(idA), req); status != 200 {
+			t.Fatalf("%s: %d %s", language, status, raw)
+		}
 	}
-	if runs := a.heard(); len(runs) != 1 || runs[0].audio != "vocal track" {
-		t.Errorf("the aligner got %+v, want the vocal track", runs)
-	}
-	if n := g.music.count("POST /api/sessions/" + idA + "/stems"); n != 1 {
-		t.Errorf("%d separations started, want 1", n)
-	}
-	// The look that found none, and three at the one under way.
-	if n := g.music.count("GET /api/sessions/" + idA + "/stems"); n != 4 {
-		t.Errorf("%d looks at the separation, want 4", n)
-	}
-	if n := g.music.count("GET /api/sessions/" + idA + "/flac"); n != 0 {
-		t.Errorf("the whole song fetched %d times, want never", n)
-	}
-	if got := leftovers(t, g.tmp); len(got) != 0 {
-		t.Errorf("temp directory afterwards: %v, want it empty", got)
+	runs := a.heard()
+	if len(runs) != 2 || runs[0].language != "auto" || runs[1].language != "pt-BR" {
+		t.Errorf("the aligner got %+v, want the languages auto and pt-BR", runs)
 	}
 }
 
-func TestLinesWaitsForASeparationUnderWay(t *testing.T) {
-	a := newFakeAligner()
-	g := newRig(t, a.installed(t))
-	g.music.add(idA, &fakeSong{status: "complete",
-		stems: &fakeStems{status: "running", vocals: []byte("vocal track"), after: 2}})
-	if status, raw, _ := g.do(http.MethodPost, workerapi.LinesPath(idA), linesRequest); status != 200 {
-		t.Fatalf("lines: %d %s", status, raw)
-	}
-	if runs := a.heard(); len(runs) != 1 || runs[0].audio != "vocal track" {
-		t.Errorf("the aligner got %+v, want the vocal track", runs)
-	}
-	if n := g.music.count("POST /api/sessions/" + idA + "/stems"); n != 0 {
-		t.Errorf("%d separations started beside the one under way, want none", n)
-	}
-}
-
-func TestLinesFallsBackToTheWholeSong(t *testing.T) {
-	for name, stems := range map[string]*fakeStems{
-		"no model":          nil,
-		"separation failed": {after: 2, fails: true},
-	} {
-		t.Run(name, func(t *testing.T) {
-			a := newFakeAligner()
-			g := newRig(t, a.installed(t))
-			g.music.add(idA, &fakeSong{status: "complete", flac: []byte("whole song"), stems: stems})
-			status, raw, _ := g.do(http.MethodPost, workerapi.LinesPath(idA), linesRequest)
-			if status != 200 {
-				t.Fatalf("lines: %d %s", status, raw)
-			}
-			if runs := a.heard(); len(runs) != 1 || runs[0].audio != "whole song" {
-				t.Errorf("the aligner got %+v, want the whole song", runs)
-			}
-			wantStarts := 0
-			if stems != nil {
-				wantStarts = 1
-			}
-			if n := g.music.count("POST /api/sessions/" + idA + "/stems"); n != wantStarts {
-				t.Errorf("%d separations started, want %d", n, wantStarts)
-			}
-			if got := leftovers(t, g.tmp); len(got) != 0 {
-				t.Errorf("temp directory afterwards: %v, want it empty", got)
-			}
-		})
-	}
-
-	// Nothing to listen to at all.
+func TestLinesTakeWithoutAudio(t *testing.T) {
 	a := newFakeAligner()
 	g := newRig(t, a.installed(t))
 	g.music.add(idA, &fakeSong{status: "stopped"})
@@ -228,6 +174,95 @@ func TestLinesFallsBackToTheWholeSong(t *testing.T) {
 	}
 	if got := leftovers(t, g.tmp); len(got) != 0 {
 		t.Errorf("temp directory afterwards: %v, want it empty", got)
+	}
+	if !lockFree(g.lock) {
+		t.Error("the render lock is held after the answer")
+	}
+}
+
+// TestLinesLockHeldElsewhere: another tool renders. The answer comes at once, nothing is fetched or run.
+func TestLinesLockHeldElsewhere(t *testing.T) {
+	a := newFakeAligner()
+	g := newRig(t, a.installed(t))
+	g.music.add(idA, &fakeSong{status: "complete", flac: []byte("whole song")})
+	release := holdLock(t, g.lock)
+	status, raw, _ := g.do(http.MethodPost, workerapi.LinesPath(idA), linesRequest)
+	if status != http.StatusServiceUnavailable || !strings.Contains(errorOf(t, raw), "busy with a render") {
+		t.Errorf("got %d %s, want 503 saying the Mac is busy", status, raw)
+	}
+	if n := g.music.count("GET /api/sessions/" + idA + "/flac"); n != 0 || len(a.heard()) != 0 {
+		t.Errorf("lock held elsewhere: the song was fetched %d times, the aligner ran %d times", n, len(a.heard()))
+	}
+	release()
+	// The refused request left neither the lock nor the slot taken.
+	if status, raw, _ := g.do(http.MethodPost, workerapi.LinesPath(idA), linesRequest); status != 200 {
+		t.Errorf("after the release: %d %s, want 200", status, raw)
+	}
+	if n := len(a.heard()); n != 1 {
+		t.Errorf("%d runs, want 1", n)
+	}
+}
+
+// TestLinesLockHeldByATake: the worker's own render has the GPU, and listening does not join its hold.
+func TestLinesLockHeldByATake(t *testing.T) {
+	a := newFakeAligner()
+	g := newRig(t, a.installed(t))
+	g.music.add(idA, &fakeSong{status: "complete", flac: []byte("whole song")})
+	g.music.nextIDs = []string{idB}
+	if status, raw, _ := g.do(http.MethodPost, workerapi.PathTakes, workerapi.RecordRequest{Caption: "x"}); status != 200 {
+		t.Fatalf("record: %d %s", status, raw)
+	}
+	status, raw, _ := g.do(http.MethodPost, workerapi.LinesPath(idA), linesRequest)
+	if status != http.StatusServiceUnavailable || len(a.heard()) != 0 {
+		t.Errorf("got %d %s and %d runs, want 503 and none", status, raw, len(a.heard()))
+	}
+	if lockFree(g.lock) {
+		t.Error("the refused lines request freed the lock under the take that records")
+	}
+	g.music.update(idB, func(s *fakeSong) { s.status = "complete" })
+	waittest.For(t, "the lock to be free after the take", func() bool { return lockFree(g.lock) })
+	if status, raw, _ := g.do(http.MethodPost, workerapi.LinesPath(idA), linesRequest); status != 200 {
+		t.Errorf("after the take: %d %s, want 200", status, raw)
+	}
+}
+
+// TestLinesHoldsTheLock: while the aligner runs nobody else gets the GPU, a take of this worker included.
+func TestLinesHoldsTheLock(t *testing.T) {
+	a := newFakeAligner()
+	gate := make(chan struct{})
+	a.gate = gate
+	open := sync.OnceFunc(func() { close(gate) })
+	t.Cleanup(open)
+	g := newRig(t, a.installed(t))
+	g.music.add(idA, &fakeSong{status: "complete", flac: []byte("whole song")})
+	result := make(chan posted, 1)
+	go func() { result <- postLines(waittest.Context(t), g.http.URL, idA) }()
+	waittest.Recv(t, "the aligner to start", a.entered)
+
+	if lockFree(g.lock) {
+		t.Error("the render lock is free while the aligner runs")
+	}
+	_, raw, _ := g.do(http.MethodGet, workerapi.PathInfo, nil)
+	if info := mustJSON[workerapi.Info](t, raw); !info.Busy {
+		t.Errorf("info while the aligner runs: %+v, want busy", info)
+	}
+	g.music.nextIDs = []string{idB}
+	status, raw, _ := g.do(http.MethodPost, workerapi.PathTakes, workerapi.RecordRequest{Caption: "x"})
+	if status != http.StatusServiceUnavailable || g.music.createdCount() != 0 {
+		t.Errorf("record while the aligner runs: %d %s, %d requests at the service; want 503 and none",
+			status, raw, g.music.createdCount())
+	}
+
+	open()
+	if got := waittest.Recv(t, "the answer", result); got.err != nil || got.status != 200 {
+		t.Errorf("answer: %d %s %v, want 200", got.status, got.raw, got.err)
+	}
+	// Freed before the answer went out: no waiting here.
+	if !lockFree(g.lock) {
+		t.Error("the render lock is held after the answer")
+	}
+	if status, raw, _ := g.do(http.MethodPost, workerapi.PathTakes, workerapi.RecordRequest{Caption: "x"}); status != 200 {
+		t.Errorf("record after the aligner: %d %s, want 200", status, raw)
 	}
 }
 
@@ -249,8 +284,8 @@ func TestLinesWithoutAnAligner(t *testing.T) {
 		if info := mustJSON[workerapi.Info](t, raw); info.Lines {
 			t.Errorf("%s: info says the worker can listen for lines", name)
 		}
-		if n := g.music.count("GET /api/sessions/" + idA + "/stems"); n != 0 {
-			t.Errorf("%s: the service was asked for stems", name)
+		if n := g.music.count("GET /api/sessions/" + idA + "/flac"); n != 0 {
+			t.Errorf("%s: the song was fetched", name)
 		}
 	}
 	if len(a.heard()) != 0 {
@@ -281,6 +316,9 @@ func TestLinesAlignerFails(t *testing.T) {
 		if got := leftovers(t, g.tmp); len(got) != 0 {
 			t.Errorf("%s: temp directory afterwards: %v, want it empty", name, got)
 		}
+		if !lockFree(g.lock) {
+			t.Errorf("%s: the render lock is held after the failure", name)
+		}
 	}
 }
 
@@ -297,6 +335,8 @@ func TestLinesRefusals(t *testing.T) {
 		"no lyrics":         {idA, workerapi.AlignRequest{Lyrics: " \n", Language: "de"}, 400},
 		"no language":       {idA, workerapi.AlignRequest{Lyrics: "x"}, 400},
 		"language no code":  {idA, workerapi.AlignRequest{Lyrics: "x", Language: "--help"}, 400},
+		"language a word":   {idA, workerapi.AlignRequest{Lyrics: "x", Language: "automatic"}, 400},
+		"auto in capitals":  {idA, workerapi.AlignRequest{Lyrics: "x", Language: "Auto"}, 400},
 		"take still runs":   {idB, linesRequest, 409},
 		"take unknown":      {idC, linesRequest, 404},
 		"id of another art": {"../../etc", linesRequest, 404},
@@ -311,28 +351,6 @@ func TestLinesRefusals(t *testing.T) {
 	g.music.mu.Unlock()
 	if status, raw, _ := g.do(http.MethodPost, workerapi.LinesPath(idA), linesRequest); status != http.StatusServiceUnavailable {
 		t.Errorf("service loading: got %d %s, want 503", status, raw)
-	}
-	if len(a.heard()) != 0 {
-		t.Error("the aligner ran")
-	}
-}
-
-// TestLinesServiceGoesAwayMidWay: a service that goes down while it separates is "ask again", not a reason to
-// listen to the whole song, which is not to be had either.
-func TestLinesServiceGoesAwayMidWay(t *testing.T) {
-	a := newFakeAligner()
-	g := newRig(t, a.installed(t))
-	g.music.add(idA, &fakeSong{status: "complete", flac: []byte("whole song"), stems: &fakeStems{after: 1 << 30}})
-	ctx := waittest.Context(t)
-	result := make(chan posted, 1)
-	go func() { result <- postLines(ctx, g.http.URL, idA) }()
-	key := "GET /api/sessions/" + idA + "/stems"
-	waittest.For(t, "the worker to look at the separation under way", func() bool { return g.music.count(key) >= 2 })
-	g.music.mu.Lock()
-	g.music.down = 503
-	g.music.mu.Unlock()
-	if got := waittest.Recv(t, "the answer", result); got.err != nil || got.status != http.StatusServiceUnavailable {
-		t.Errorf("got %d %s %v, want 503", got.status, got.raw, got.err)
 	}
 	if len(a.heard()) != 0 {
 		t.Error("the aligner ran")
@@ -380,8 +398,8 @@ func TestLinesOneAtATime(t *testing.T) {
 	go func() { results <- postLines(ctx, g.http.URL, idB) }()
 	waittest.Recv(t, "the second request to wait for its turn", waits.seen)
 	// The second has not even fetched its audio: nothing of it is on the disk or in the service's way.
-	if n := g.music.count("GET /api/sessions/" + idB + "/stems"); n != 0 {
-		t.Errorf("the waiting request asked for stems %d times, want not yet", n)
+	if n := g.music.count("GET /api/sessions/" + idB + "/flac"); n != 0 {
+		t.Errorf("the waiting request fetched its song %d times, want not yet", n)
 	}
 	open()
 
@@ -456,6 +474,7 @@ func TestLinesCallerGoneEndsTheAligner(t *testing.T) {
 	waittest.Recv(t, "the aligner's context to end", a.ended)
 	waittest.Recv(t, "the request to end", result)
 	waittest.For(t, "the temp files to go", func() bool { return len(leftovers(t, g.tmp)) == 0 })
+	waittest.For(t, "the render lock to be free", func() bool { return lockFree(g.lock) })
 	// And the slot is free again.
 	a.mu.Lock()
 	a.gate = nil
@@ -473,7 +492,14 @@ func TestCloseEndsARunningAligner(t *testing.T) {
 	result := make(chan posted, 1)
 	go func() { result <- postLines(waittest.Context(t), g.http.URL, idA) }()
 	waittest.Recv(t, "the aligner to start", a.entered)
+	if lockFree(g.lock) {
+		t.Error("the render lock is free while the aligner runs")
+	}
+	// Close returns only once the aligner is gone and the lock with it.
 	g.srv.Close()
+	if !lockFree(g.lock) {
+		t.Error("the render lock is held after shutdown")
+	}
 	waittest.Recv(t, "the aligner's context to end", a.ended)
 	if got := waittest.Recv(t, "the answer", result); got.err != nil || got.status != http.StatusServiceUnavailable {
 		t.Errorf("got %d %s %v, want 503", got.status, got.raw, got.err)

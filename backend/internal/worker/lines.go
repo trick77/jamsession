@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"os"
 	"os/exec"
@@ -25,25 +24,26 @@ import (
 type AlignFunc func(ctx context.Context, audio, lyrics, language string) ([]byte, error)
 
 const (
-	// stemModel is the separation model asked for, vocalStem the track of it the aligner listens to.
-	stemModel = "htdemucs"
-	vocalStem = "vocals"
-
 	lyricsSuffix = ".lines.txt"
 
-	// alignLimit bounds a separation plus a listening that hangs; both take a fraction of the song's length.
+	// alignLimit bounds a download plus a listening that hangs; a listening takes a fraction of the song's length.
 	alignLimit = 30 * time.Minute
 
 	// msgLinesWait is logged by a lines request that found another one under way, before it waits for its turn.
 	msgLinesWait = "lines request waits for the one under way"
+
+	// languageAuto has the aligner find the language out by itself.
+	languageAuto = "auto"
 )
 
 // languageCode is a language as the aligner takes it ("de", "pt-BR"). Checked: it becomes an argument of a child
 // process.
 var languageCode = regexp.MustCompile(`^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})?$`)
 
-// errNoStem: the service has no vocal track of the take and cannot make one.
-var errNoStem = errors.New("no vocal stem")
+// knownLanguage says whether language is one the aligner takes: a code, or languageAuto.
+func knownLanguage(language string) bool {
+	return language == languageAuto || languageCode.MatchString(language)
+}
 
 // alignError is an aligner that failed or printed what the worker cannot read.
 type alignError struct{ msg string }
@@ -127,8 +127,8 @@ func (s *Server) lines(w http.ResponseWriter, r *http.Request, id string) {
 	case strings.TrimSpace(req.Lyrics) == "":
 		httpx.WriteError(w, http.StatusBadRequest, "lyrics are required")
 		return
-	case !languageCode.MatchString(req.Language):
-		httpx.WriteError(w, http.StatusBadRequest, "language must be a code like de")
+	case !knownLanguage(req.Language):
+		httpx.WriteError(w, http.StatusBadRequest, "language must be a code like de, or auto")
 		return
 	}
 	t, err := s.refresh(r.Context(), id)
@@ -141,7 +141,7 @@ func (s *Server) lines(w http.ResponseWriter, r *http.Request, id string) {
 		return
 	}
 
-	// One at a time: a separation and a listening each want the whole GPU.
+	// One at a time: a listening wants the whole GPU.
 	select {
 	case s.aligning <- struct{}{}:
 	default:
@@ -157,11 +157,30 @@ func (s *Server) lines(w http.ResponseWriter, r *http.Request, id string) {
 	}
 	defer func() { <-s.aligning }()
 
+	// The GPU is shared with the takes and the Mac's other tools. Never waited for: a render takes minutes, the
+	// app asks again.
+	release, err := s.listen()
+	switch {
+	case err == nil:
+	case errors.Is(err, errLocked):
+		httpx.WriteError(w, http.StatusServiceUnavailable, "the Mac is busy with a render: ask for the lines again later")
+		return
+	case errors.Is(err, errClosed):
+		httpx.WriteError(w, http.StatusServiceUnavailable, "worker is shutting down")
+		return
+	default:
+		httpx.ServerError(w, r, err, "render lock failed")
+		return
+	}
+	defer release() // a panic below must not keep the lock
+
 	ctx, cancel := context.WithTimeout(r.Context(), alignLimit)
 	defer cancel()
 	defer context.AfterFunc(s.ctx, cancel)()
 	started := time.Now()
 	out, err := s.align(ctx, id, req)
+	// Before the answer: the aligner is gone on every path here, and whoever reads the answer finds the GPU free.
+	release()
 	var ae *alignError
 	switch {
 	case err == nil:
@@ -181,13 +200,14 @@ func (s *Server) lines(w http.ResponseWriter, r *http.Request, id string) {
 	}
 }
 
-// align fetches the take's voice, runs the aligner on it and reads its answer. Nothing it wrote stays in TmpDir.
+// align fetches the take's whole song, runs the aligner on it and reads its answer. Nothing it wrote stays in
+// TmpDir. The whole song, not its vocal stem: measured, the line starts differ by 0.06 s at most.
 func (s *Server) align(ctx context.Context, id string, req workerapi.AlignRequest) (workerapi.Alignment, error) {
-	audio, err := s.voice(ctx, id)
+	audio, err := s.songFile(ctx, id)
 	if err != nil {
 		return workerapi.Alignment{}, err
 	}
-	defer func() { _ = os.Remove(audio) }() // #nosec G703 -- the temp file made by voice
+	defer func() { _ = os.Remove(audio) }() // #nosec G703 -- the temp file made by songFile
 
 	f, err := os.CreateTemp(s.cfg.TmpDir, id+"-*"+lyricsSuffix)
 	if err != nil {
@@ -222,63 +242,6 @@ func (s *Server) align(ctx context.Context, id string, req workerapi.AlignReques
 		return workerapi.Alignment{}, &alignError{msg: msg}
 	}
 	return readAlignment(raw)
-}
-
-// voice keeps what the aligner listens to in a file in TmpDir: the take's vocals, or the whole song where the
-// service cannot separate them (no model installed, a separation that failed). The caller removes the file.
-func (s *Server) voice(ctx context.Context, id string) (string, error) {
-	path, err := s.vocals(ctx, id)
-	if err == nil {
-		return path, nil
-	}
-	var up *upstreamError
-	switch {
-	case ctx.Err() != nil:
-		return "", ctx.Err()
-	case errors.As(err, &up) && up.unavailable():
-		return "", err // down: the whole song is not to be had either, the app asks again
-	case !errors.Is(err, errNoStem) && !errors.As(err, &up):
-		return "", err // the worker's own failure (its disk)
-	}
-	s.log.Warn("no vocal stem: listening to the whole song", "take", id, "err", err)
-	return s.songFile(ctx, id)
-}
-
-// vocals keeps the take's vocal stem in a file in TmpDir, separating the song first when the service has no
-// finished separation of it.
-func (s *Server) vocals(ctx context.Context, id string) (string, error) {
-	st, err := s.music.stems(ctx, id)
-	if err != nil {
-		return "", err
-	}
-	if st.Status != "running" && !st.has(vocalStem) {
-		if m, ok := st.Models[stemModel]; !ok || !m.Available {
-			return "", fmt.Errorf("%w: the service has no %s model", errNoStem, stemModel)
-		}
-		if st, err = s.music.separate(ctx, id, stemModel); err != nil {
-			return "", err
-		}
-		s.log.Info("separation started", "take", id, "model", stemModel)
-	}
-	if st.Status == "running" {
-		tick := time.NewTicker(s.cfg.Poll)
-		defer tick.Stop()
-		for st.Status == "running" {
-			select {
-			case <-ctx.Done():
-				return "", ctx.Err()
-			case <-tick.C:
-			}
-			if st, err = s.music.stems(ctx, id); err != nil {
-				return "", err
-			}
-		}
-	}
-	if !st.has(vocalStem) {
-		// failed or cancelled, and no earlier separation to fall back on
-		return "", fmt.Errorf("%w: the separation ended %q", errNoStem, st.Status)
-	}
-	return s.download(ctx, stemPath(id, vocalStem), id+"-*."+vocalStem+flacSuffix)
 }
 
 // alignerOutput is version 1 of what the aligner prints.

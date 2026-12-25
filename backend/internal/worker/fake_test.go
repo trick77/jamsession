@@ -35,16 +35,6 @@ type fakeSong struct {
 	events   []map[string]any
 	progress map[string]any
 	flac     []byte // nil: no audio yet, the export answers 400
-	stems    *fakeStems
-}
-
-// fakeStems is a song's separation. Without one the service has no separation model, as a fresh install.
-type fakeStems struct {
-	status string // "": none
-	vocals []byte // the vocal track of a complete separation
-	// A started separation ends on the after-th look at it: complete, or failed when fails is set.
-	after, looks int
-	fails        bool
 }
 
 // fakeMusic is the music service as far as the worker uses it.
@@ -275,54 +265,6 @@ func (f *fakeMusic) session(w http.ResponseWriter, r *http.Request, id, rest str
 		reply(w, 200, map[string]any{
 			"id": made, "status": "queued", "options": map[string]any{"seed": seed}, "batch": []string{made},
 		})
-	case "stems":
-		st := s.stems
-		if st == nil {
-			f.mu.Unlock()
-			if r.Method == http.MethodPost {
-				reply(w, 400, map[string]any{"error": "Choose an installed audio.cpp separation model in MODELS/audio.cpp"})
-				return
-			}
-			reply(w, 200, map[string]any{"status": "none", "models": map[string]any{}, "engine": false})
-			return
-		}
-		switch {
-		case r.Method == http.MethodPost:
-			st.status, st.looks = "running", 0
-		case st.status == "running":
-			if st.looks++; st.looks >= st.after {
-				st.status = "complete"
-				if st.fails {
-					st.status = "failed"
-				}
-			}
-		}
-		out := map[string]any{
-			"status": st.status,
-			"models": map[string]any{"htdemucs": map[string]any{"family": "htdemucs", "available": true}},
-		}
-		if st.status == "" {
-			out["status"] = "none"
-		}
-		if st.status == "complete" {
-			out["stems"] = []map[string]any{
-				{"name": "drums", "export": "/api/sessions/" + id + "/stems/drums/audio"},
-				{"name": "vocals", "export": "/api/sessions/" + id + "/stems/vocals/audio"},
-			}
-		}
-		f.mu.Unlock()
-		reply(w, 200, out)
-	case "stems/vocals/audio.flac":
-		st := s.stems
-		if st == nil || st.status != "complete" {
-			f.mu.Unlock()
-			reply(w, 400, map[string]any{"error": "No stem vocals. Separate the song first"})
-			return
-		}
-		data := st.vocals
-		f.mu.Unlock()
-		w.Header().Set("Content-Type", "audio/flac")
-		_, _ = w.Write(data)
 	default:
 		f.mu.Unlock()
 		reply(w, 404, map[string]any{"error": "no such route"})

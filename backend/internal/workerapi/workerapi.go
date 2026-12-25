@@ -39,7 +39,7 @@ func RetakePath(id string) string { return TakePath(id) + "/retake" }
 type AlignRequest struct {
 	// Lyrics as the take was recorded from, headings included.
 	Lyrics string `json:"lyrics"`
-	// Language of the vocals as a code ("de").
+	// Language of the vocals as a code ("de"), or "auto" for the aligner to find it.
 	Language string `json:"language"`
 }
 

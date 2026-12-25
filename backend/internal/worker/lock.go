@@ -6,12 +6,16 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sync"
 	"syscall"
 	"time"
 )
 
 // errLocked: another tool on the Mac holds the render lock.
 var errLocked = errors.New("render lock held by another process")
+
+// errClosed: the worker is shutting down and takes the render lock for nothing new.
+var errClosed = errors.New("worker is shutting down")
 
 // flockFile takes the advisory lock the Mac's GPU tools share, without waiting. The lock lives as long as the
 // returned file is open.
@@ -39,7 +43,10 @@ func (s *Server) hold() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
-		return errors.New("worker is shutting down")
+		return errClosed
+	}
+	if s.listening {
+		return errLocked // the aligner has the GPU; unlike takes it does not queue in the service
 	}
 	if s.lock == nil {
 		f, err := flockFile(s.cfg.LockPath)
@@ -51,6 +58,36 @@ func (s *Server) hold() error {
 	}
 	s.holds++
 	return nil
+}
+
+// listen takes the render lock for a lines request, without waiting and without joining: the aligner wants the GPU
+// to itself, so a lock held by anyone, this worker's takes included, refuses it with errLocked. The lock is held
+// until release is called, which Close waits for: the aligner ends on the server's context, and the lock must not
+// be free while its process still lives.
+func (s *Server) listen() (release func(), _ error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return nil, errClosed
+	}
+	if s.lock != nil {
+		return nil, errLocked
+	}
+	f, err := flockFile(s.cfg.LockPath)
+	if err != nil {
+		return nil, err
+	}
+	s.lock, s.listening = f, true
+	s.wg.Add(1) // under mu and before closed is set, so never beside Close's Wait
+	s.log.Debug("render lock taken for a lines request")
+	return sync.OnceFunc(func() {
+		s.mu.Lock()
+		s.listening = false
+		// A take found under way meanwhile (adopt) keeps the lock; after Close there is none left to keep it.
+		s.free()
+		s.mu.Unlock()
+		s.wg.Done()
+	}), nil
 }
 
 // settle ends a record request's hold: the lock now stays for its takes (none when the service refused), watched
