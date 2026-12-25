@@ -56,6 +56,8 @@ type Server struct {
 	holds    int                 // record requests between taking the lock and knowing their takes
 	pending  map[string]struct{} // takes the lock is held for
 	watching bool
+	answers  map[string]*answer // record requests by their key, under way or answered
+	answered []string           // the keys of the answered ones, oldest first
 }
 
 // takeID is the service's id format. Checked on every route: an id also names a file in TmpDir.
@@ -92,6 +94,7 @@ func New(cfg Config) (*Server, error) {
 	s := &Server{
 		cfg: cfg, log: cfg.Log, music: newMusic(cfg.MusicURL), ctx: ctx, cancel: cancel,
 		takes: map[string]*take{}, encodes: map[string]*encodeCall{}, pending: map[string]struct{}{},
+		answers: map[string]*answer{},
 	}
 	s.prune()
 	return s, nil
