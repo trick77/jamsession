@@ -118,7 +118,7 @@ func (t *turn) lookUpLyrics(query string) (string, error) {
 	}
 	if th.Song.LyricsID != "" {
 		return fmt.Sprintf(`The words of %q are on a card as a new text version. It does NOT count yet: the person takes it over `+
-			`with "Übernehmen". To change these words, call %s with base "latest".`, sheet.Name, toolChangeLyrics), nil
+			`with "Use this". To change these words, call %s with base "latest".`, sheet.Name, toolChangeLyrics), nil
 	}
 	if err := t.c.store.UseLyrics(t.ctx, t.songID, lyrics.ID); err != nil {
 		return "", err

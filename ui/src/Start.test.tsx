@@ -13,10 +13,10 @@ import { artist, sheet, song, thread } from "./test/fixtures";
 
 type Routes = Record<string, (body: unknown) => unknown>;
 
-// The Start also asks for the artists and the saved styles: none, unless a test says otherwise.
+// The Start also asks for the artists and the pinned references: none, unless a test says otherwise.
 const EXTRAS: Routes = {
   "GET /api/artists": () => [],
-  "GET /api/sheets": () => [],
+  "GET /api/sheets?pinned=1": () => [],
   "GET /api/ideas": () => ({ seq: 0, ideas: [], refreshing: false }),
 };
 const start = (routes: Routes) => serve({ ...EXTRAS, ...routes });
@@ -39,21 +39,19 @@ const LIBRARY = [
   }),
 ];
 
-const idea = () => screen.getByLabelText("Worum soll es gehen?");
+const idea = () => screen.getByLabelText("What is it about?");
 
 test("an empty library invites instead of reporting", async () => {
   start({ "GET /api/songs": () => [] });
   render(<App />);
-  expect(screen.getByText("Deine Songs werden geholt.")).toBeInTheDocument();
-  expect(
-    await screen.findByText("Hier sammeln sich deine Songs"),
-  ).toBeInTheDocument();
+  expect(screen.getByText("Getting your songs.")).toBeInTheDocument();
+  expect(await screen.findByText("Your songs gather here")).toBeInTheDocument();
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-  expect(screen.queryByRole("link", { name: /Titel/ })).not.toBeInTheDocument();
+  expect(screen.queryByRole("link", { name: /title/ })).not.toBeInTheDocument();
   expect(
-    screen.getByRole("button", { name: /von wem\? noch offen/ }),
+    screen.getByRole("button", { name: "Artist open" }),
   ).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Song beginnen" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Start the song" })).toBeDisabled();
 });
 
 test("the library shows the songs as tiles, grouped by artist", async () => {
@@ -70,14 +68,14 @@ test("the library shows the songs as tiles, grouped by artist", async () => {
   expect(
     within(foehn).getByRole("link", { name: /Föhnsturm/ }),
   ).toBeInTheDocument();
-  const none = screen.getByRole("region", { name: "Ohne Künstler" });
-  expect(within(none).getByText("Noch ohne Titel")).toBeInTheDocument();
+  const none = screen.getByRole("region", { name: "No artist" });
+  expect(within(none).getByText("No title yet")).toBeInTheDocument();
   // The most recently touched artist comes first and is the one a new song is by.
   expect(
     screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent),
-  ).toEqual(["Nachtzug", "Fräulein Föhn", "Ohne Künstler"]);
+  ).toEqual(["Nachtzug", "Fräulein Föhn", "No artist"]);
   expect(
-    screen.getByRole("button", { name: /von wem\? Nachtzug/ }),
+    screen.getByRole("button", { name: "Artist Nachtzug" }),
   ).toBeInTheDocument();
   // A tile carries its own hue, the page the artist's.
   expect(
@@ -107,7 +105,7 @@ test("sending creates the song and goes to its page", async () => {
   expect(callsTo(calls, "POST", "/api/songs")).toHaveLength(0);
   fireEvent.keyDown(idea(), { key: "Enter" });
   expect(
-    await screen.findByRole("navigation", { name: "Stand des Songs" }),
+    await screen.findByRole("navigation", { name: "Where the song stands" }),
   ).toBeInTheDocument();
   expect(callsTo(calls, "POST", "/api/songs")[0].body).toEqual({
     text: "Ein Lied über den Föhn",
@@ -116,10 +114,10 @@ test("sending creates the song and goes to its page", async () => {
   expect(window.location.pathname).toBe("/songs/new");
   // Back leads to the Start again.
   window.history.back();
-  expect(await screen.findByLabelText("Worum soll es gehen?")).toBeVisible();
+  expect(await screen.findByLabelText("What is it about?")).toBeVisible();
 });
 
-test("von wem: another artist, a new one, or nobody yet", async () => {
+test("the artist picker: another artist, a new one, or nobody yet", async () => {
   const calls = start({
     "GET /api/songs": () => LIBRARY,
     "POST /api/songs": () => failure(),
@@ -128,48 +126,48 @@ test("von wem: another artist, a new one, or nobody yet", async () => {
   render(<App />);
   await screen.findByRole("region", { name: "Nachtzug" });
   fireEvent.change(idea(), { target: { value: "Ein Lied" } });
-  const send = screen.getByRole("button", { name: "Song beginnen" });
+  const send = screen.getByRole("button", { name: "Start the song" });
   const sent = () => callsTo(calls, "POST", "/api/songs").at(-1)?.body;
 
-  fireEvent.click(screen.getByRole("button", { name: /von wem/ }));
+  fireEvent.click(screen.getByRole("button", { name: /^Artist / }));
   expect(screen.getByRole("button", { name: "Nachtzug" })).toHaveAttribute(
     "aria-pressed",
     "true",
   );
   fireEvent.click(screen.getByRole("button", { name: "Fräulein Föhn" }));
   expect(
-    screen.getByRole("button", { name: /von wem\? Fräulein Föhn/ }),
+    screen.getByRole("button", { name: "Artist Fräulein Föhn" }),
   ).toHaveAttribute("aria-expanded", "false");
   fireEvent.click(send);
   // The failure is one quiet line in the interface's own words, with a retry.
   expect(
-    await screen.findByText("Der Song liess sich gerade nicht beginnen."),
+    await screen.findByText("The song could not be started just now."),
   ).toBeInTheDocument();
   expect(screen.queryByText(/the server's own words/)).not.toBeInTheDocument();
   expect(sent()).toEqual({ text: "Ein Lied", artist: "Fräulein Föhn" });
 
-  fireEvent.click(screen.getByRole("button", { name: /von wem/ }));
-  const name = screen.getByLabelText("Name eines neuen Künstlers");
+  fireEvent.click(screen.getByRole("button", { name: /^Artist / }));
+  const name = screen.getByLabelText("Name of a new artist");
   fireEvent.change(name, { target: { value: " Die Gleisarbeiter " } });
   fireEvent.keyDown(name, { key: "a" });
   fireEvent.keyDown(name, { key: "Enter" });
   expect(
-    screen.getByRole("button", { name: /von wem\? Die Gleisarbeiter/ }),
+    screen.getByRole("button", { name: "Artist Die Gleisarbeiter" }),
   ).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Nochmal versuchen" }));
-  await screen.findByText("Der Song liess sich gerade nicht beginnen.");
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  await screen.findByText("The song could not be started just now.");
   expect(sent()).toEqual({ text: "Ein Lied", artist: "Die Gleisarbeiter" });
 
-  fireEvent.click(screen.getByRole("button", { name: /von wem/ }));
-  fireEvent.click(screen.getByRole("button", { name: "Noch offen" }));
+  fireEvent.click(screen.getByRole("button", { name: /^Artist / }));
+  fireEvent.click(screen.getByRole("button", { name: "Leave open" }));
   fireEvent.click(send);
-  await screen.findByText("Der Song liess sich gerade nicht beginnen.");
+  await screen.findByText("The song could not be started just now.");
   expect(sent()).toEqual({ text: "Ein Lied", artist: "" });
   expect(callsTo(calls, "POST", "/api/songs")).toHaveLength(3);
 });
 
 const ideaButtons = () =>
-  within(screen.getByRole("group", { name: "Ideen zum Antippen" }))
+  within(screen.getByRole("group", { name: "Ideas to tap" }))
     .getAllByRole("button")
     .map((b) => b.textContent);
 
@@ -243,12 +241,12 @@ test("ideas missed while the page was away are read when it is back", async () =
 test("without ideas there is no empty row, and fresh ones are not waited for", async () => {
   const calls = start({ "GET /api/songs": () => [] });
   render(<App />);
-  await screen.findByText("Hier sammeln sich deine Songs");
+  await screen.findByText("Your songs gather here");
   await waitFor(() =>
     expect(callsTo(calls, "GET", "/api/ideas")).toHaveLength(1),
   );
   expect(
-    screen.queryByRole("group", { name: "Ideen zum Antippen" }),
+    screen.queryByRole("group", { name: "Ideas to tap" }),
   ).not.toBeInTheDocument();
   expect(calls.filter((c) => c.path.startsWith("/api/ideas?"))).toEqual([]);
 });
@@ -259,18 +257,18 @@ test("a library that does not load says so quietly and loads on retry", async ()
   vi.spyOn(console, "error").mockImplementation(() => {});
   render(<App />);
   expect(
-    await screen.findByText("Deine Songs liessen sich gerade nicht holen."),
+    await screen.findByText("Your songs could not be loaded just now."),
   ).toBeInTheDocument();
   expect(screen.queryByText(/the server's own words/)).not.toBeInTheDocument();
   // The field works without the library.
   expect(idea()).toBeEnabled();
   routes["GET /api/songs"] = () => LIBRARY;
-  fireEvent.click(screen.getByRole("button", { name: "Nochmal versuchen" }));
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
   expect(
     await screen.findByRole("region", { name: "Nachtzug" }),
   ).toBeInTheDocument();
   expect(
-    screen.queryByText("Deine Songs liessen sich gerade nicht holen."),
+    screen.queryByText("Your songs could not be loaded just now."),
   ).not.toBeInTheDocument();
 });
 
@@ -286,11 +284,11 @@ test("a tile opens its song without leaving the page", async () => {
   expect(window.location.pathname).toBe("/");
   fireEvent.click(tile);
   expect(
-    await screen.findByRole("navigation", { name: "Stand des Songs" }),
+    await screen.findByRole("navigation", { name: "Where the song stands" }),
   ).toBeInTheDocument();
   expect(window.location.pathname).toBe("/songs/b");
-  fireEvent.click(screen.getByRole("link", { name: "Neuer Song" }));
-  expect(await screen.findByLabelText("Worum soll es gehen?")).toBeVisible();
+  fireEvent.click(screen.getByRole("link", { name: "New song" }));
+  expect(await screen.findByLabelText("What is it about?")).toBeVisible();
   expect(window.location.pathname).toBe("/");
 });
 
@@ -322,12 +320,12 @@ test("the library goes artist, album, song: albums in track order, loose songs f
   // Whoever has no artist comes last, however recently touched.
   expect(
     screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent),
-  ).toEqual(["Nachtzug", "Ohne Künstler"]);
+  ).toEqual(["Nachtzug", "No artist"]);
   expect(
     within(nachtzug).getByRole("link", { name: "Nachtzug" }),
   ).toHaveAttribute("href", "/artists/a1");
   expect(
-    within(screen.getByRole("region", { name: "Ohne Künstler" }))
+    within(screen.getByRole("region", { name: "No artist" }))
       .getAllByRole("link")
       .map((a) => a.getAttribute("href")),
   ).toEqual(["/songs/d"]);
@@ -378,7 +376,7 @@ test("the artist's name leads to the artist's page", async () => {
   expect(window.location.pathname).toBe("/artists/a2");
 });
 
-test("von wem offers every artist, with songs or without, and the page takes the artist's colour", async () => {
+test("the artist picker offers every artist, with songs or without, and the page takes the artist's colour", async () => {
   const calls = start({
     "GET /api/songs": () => LIBRARY,
     "GET /api/artists": () => [
@@ -396,7 +394,7 @@ test("von wem offers every artist, with songs or without, and the page takes the
       "123",
     ),
   );
-  fireEvent.click(screen.getByRole("button", { name: /von wem/ }));
+  fireEvent.click(screen.getByRole("button", { name: /^Artist / }));
   const chosen = await screen.findByRole("button", {
     name: "Die Gleisarbeiter",
   });
@@ -407,34 +405,34 @@ test("von wem offers every artist, with songs or without, and the page takes the
     ),
   );
   fireEvent.change(idea(), { target: { value: "Ein Lied" } });
-  fireEvent.click(screen.getByRole("button", { name: "Song beginnen" }));
-  await screen.findByText("Der Song liess sich gerade nicht beginnen.");
+  fireEvent.click(screen.getByRole("button", { name: "Start the song" }));
+  await screen.findByText("The song could not be started just now.");
   expect(callsTo(calls, "POST", "/api/songs")[0].body).toEqual({
     text: "Ein Lied",
     artist: "Die Gleisarbeiter",
   });
 });
 
-test("the address can ask for an artist: that one stands in von wem", async () => {
+test("the address can ask for an artist: that one stands in the artist picker", async () => {
   start({ "GET /api/songs": () => LIBRARY });
   window.history.replaceState(null, "", "/?artist=Fr%C3%A4ulein%20F%C3%B6hn");
   render(<App />);
   await screen.findByRole("region", { name: "Nachtzug" });
   expect(
-    screen.getByRole("button", { name: /von wem\? Fräulein Föhn/ }),
+    screen.getByRole("button", { name: "Artist Fräulein Föhn" }),
   ).toBeInTheDocument();
 });
 
-test("saved styles wait under the field; a tap puts one into the sentence, another takes it out", async () => {
+test("pinned references wait under the field; a tap puts one into the sentence, another takes it out", async () => {
   start({
     "GET /api/songs": () => [],
-    "GET /api/sheets": () => [
+    "GET /api/sheets?pinned=1": () => [
       sheet({ saved: true }),
       sheet({ id: "sh2", name: "Bossa am See", saved: true }),
     ],
   });
   render(<App />);
-  const kept = await screen.findByRole("group", { name: "Gemerkte Stile" });
+  const kept = await screen.findByRole("group", { name: "Pinned references" });
   expect(
     within(kept)
       .getAllByRole("button")
@@ -444,7 +442,9 @@ test("saved styles wait under the field; a tap puts one into the sentence, anoth
   const chip = within(kept).getByRole("button", { name: "Gleisarbeiter" });
   expect(chip).toHaveAttribute("aria-pressed", "false");
   fireEvent.click(chip);
-  expect(idea()).toHaveValue("Ein Lied über den Föhn im Stil «Gleisarbeiter»");
+  expect(idea()).toHaveValue(
+    'Ein Lied über den Föhn in the style of "Gleisarbeiter"',
+  );
   expect(idea()).toHaveFocus();
   expect(chip).toHaveAttribute("aria-pressed", "true");
   fireEvent.click(chip);
@@ -452,18 +452,18 @@ test("saved styles wait under the field; a tap puts one into the sentence, anoth
   expect(chip).toHaveAttribute("aria-pressed", "false");
 });
 
-test("without saved styles, or when they do not load, the row is not there", async () => {
+test("without pinned references, or when they do not load, the row is not there", async () => {
   start({
     "GET /api/songs": () => LIBRARY,
     "GET /api/artists": () => failure(),
-    "GET /api/sheets": () => failure(),
+    "GET /api/sheets?pinned=1": () => failure(),
   });
   vi.spyOn(console, "error").mockImplementation(() => {});
   render(<App />);
   await screen.findByRole("region", { name: "Nachtzug" });
   // Both reads have failed by the time the page says nothing about them.
   await waitFor(() => expect(console.error).toHaveBeenCalledTimes(2));
-  expect(screen.queryByRole("group", { name: "Gemerkte Stile" })).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: /von wem/ }));
+  expect(screen.queryByRole("group", { name: "Pinned references" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: /^Artist / }));
   expect(screen.getByRole("button", { name: "Fräulein Föhn" })).toBeVisible();
 });

@@ -667,7 +667,7 @@ func TestCurrentTake_FollowsTheRanking(t *testing.T) {
 
 func TestCurrentTake_UserChose_RankingLeavesIt(t *testing.T) {
 	for name, chosen := range map[string]int{
-		// "Übernehmen" on the very take the queue had picked makes it the user's.
+		// "Use this" on the very take the queue had picked makes it the user's.
 		"the take the queue picked": 0,
 		"another take":              1,
 	} {

@@ -89,10 +89,10 @@ test("letterings are compared whatever their case and spacing", () => {
   expect(misspelt(cover({ read: "" }))).toBe("");
   expect(misspelt(cover({ read: "", hue: -1 }))).toBeNull();
   expect(copy.cover.misspelt("", "Salome")).toBe(
-    "Auf dem Bild fehlt die Schrift «Salome».",
+    'The lettering "Salome" is missing from the picture.',
   );
   expect(copy.cover.fixLetteringMessage("", "Salome")).toBe(
-    "Auf dem Cover fehlt die Schrift «Salome». Bitte ergänzen.",
+    'The lettering "Salome" is missing from the cover. Please add it.',
   );
   expect(misspelt(cover({ lettering: "", read: "Zufall" }))).toBeNull();
   expect(isMaking(cover({ status: "queued" }))).toBe(true);
@@ -144,7 +144,7 @@ test("an artist's songs: loose ones first, then albums in track order", () => {
   expect(shelve([])).toEqual({ loose: [], albums: [] });
 });
 
-test("von wem offers the artists with songs first, then those without", () => {
+test("the artist picker offers the artists with songs first, then those without", () => {
   const songs = [
     song({ artist: "Föhn", updatedAt: "2026-12-01T00:00:00Z" }),
     song({ artist: "Nachtzug", updatedAt: "2026-12-03T00:00:00Z" }),
@@ -154,23 +154,24 @@ test("von wem offers the artists with songs first, then those without", () => {
   ).toEqual(["Nachtzug", "Föhn", "Neu"]);
 });
 
-test("a saved style goes into the sentence and out again", () => {
-  expect(toggleStyle("", "Gleisarbeiter")).toBe("im Stil «Gleisarbeiter»");
+test("a pinned reference goes into the sentence and out again", () => {
+  expect(toggleStyle("", "Gleisarbeiter")).toBe(
+    'in the style of "Gleisarbeiter"',
+  );
   expect(toggleStyle("Ein Lied über Föhn ", "Gleisarbeiter")).toBe(
-    "Ein Lied über Föhn im Stil «Gleisarbeiter»",
+    'Ein Lied über Föhn in the style of "Gleisarbeiter"',
   );
   expect(
-    toggleStyle("Ein Lied im Stil «Gleisarbeiter» über Föhn", "Gleisarbeiter"),
+    toggleStyle(
+      'Ein Lied in the style of "Gleisarbeiter" über Föhn',
+      "Gleisarbeiter",
+    ),
   ).toBe("Ein Lied über Föhn");
 });
 
 test("lyrics split into sections at tags, with lines counted over the song", () => {
   const sections = parseLyrics(BODY_1);
-  expect(sections.map((s) => s.name)).toEqual([
-    "Strophe 1",
-    "Refrain",
-    "Strophe 2",
-  ]);
+  expect(sections.map((s) => s.name)).toEqual(["Verse 1", "Chorus", "Verse 2"]);
   expect(sections[0].tag).toBe("Verse 1");
   expect(sections[0].note).toBe("soft guitar");
   expect(sections[1].note).toBe("");
@@ -180,9 +181,7 @@ test("lyrics split into sections at tags, with lines counted over the song", () 
     [7, 3],
   ]);
   expect(countLines(sections)).toBe(7);
-  expect(lineLabel(sections[2], sections[2].lines[2])).toBe(
-    "Strophe 2, Zeile 3",
-  );
+  expect(lineLabel(sections[2], sections[2].lines[2])).toBe("Verse 2, line 3");
 });
 
 test("lines before the first tag form a section without a name", () => {
@@ -193,15 +192,16 @@ test("lines before the first tag form a section without a name", () => {
     "Erste Zeile",
     "Zweite Zeile",
   ]);
-  expect(lineLabel(sections[0], sections[0].lines[1])).toBe("Zeile 2");
+  expect(lineLabel(sections[0], sections[0].lines[1])).toBe("Line 2");
   expect(sections[1]).toMatchObject({ name: "Outro", lines: [] });
   expect(parseLyrics("")).toEqual([]);
 });
 
-test("standard tags read in German, others stay as written", () => {
-  expect(sectionName("Verse 2")).toBe("Strophe 2");
-  expect(sectionName("chorus")).toBe("Refrain");
-  expect(sectionName("Pre-Chorus")).toBe("Vor-Refrain");
+test("standard tags read in the interface's spelling, others stay as written", () => {
+  expect(sectionName("Verse 2")).toBe("Verse 2");
+  expect(sectionName("verse 2")).toBe("Verse 2");
+  expect(sectionName("chorus")).toBe("Chorus");
+  expect(sectionName("Pre-Chorus")).toBe("Pre-chorus");
   expect(sectionName("Bridge")).toBe("Bridge");
   expect(sectionName("Intro")).toBe("Intro");
   expect(sectionName("Outro")).toBe("Outro");
@@ -212,10 +212,10 @@ test("the arrangement note follows a dash, an en dash or a colon", () => {
   const [a, b, c, d] = parseLyrics(
     "[Chorus - full band]\n[Verse 1 – leise]\n[Bridge: nur Stimme]\n[Pre-Chorus]",
   );
-  expect([a.name, a.note]).toEqual(["Refrain", "full band"]);
-  expect([b.name, b.note]).toEqual(["Strophe 1", "leise"]);
+  expect([a.name, a.note]).toEqual(["Chorus", "full band"]);
+  expect([b.name, b.note]).toEqual(["Verse 1", "leise"]);
   expect([c.name, c.note]).toEqual(["Bridge", "nur Stimme"]);
-  expect([d.name, d.note]).toEqual(["Vor-Refrain", ""]);
+  expect([d.name, d.note]).toEqual(["Pre-chorus", ""]);
 });
 
 test("a diff names the lines the previous version did not have", () => {
@@ -236,28 +236,29 @@ test("seconds read as minutes and seconds", () => {
   expect(clock(-3)).toBe("0:00");
 });
 
-test("keys read the way a musician here writes them", () => {
-  expect(keyName("A minor")).toBe("a-Moll");
-  expect(keyName("C major")).toBe("C-Dur");
-  expect(keyName("F# minor")).toBe("fis-Moll");
-  expect(keyName("Bb major")).toBe("B-Dur");
-  expect(keyName("B minor")).toBe("h-Moll");
-  expect(keyName("Eb major")).toBe("Es-Dur");
-  expect(keyName("Db")).toBe("Des-Dur");
-  expect(keyName("Am")).toBe("a-Moll");
+test("keys read in one spelling, however the music model wrote them", () => {
+  expect(keyName("A minor")).toBe("A minor");
+  expect(keyName("a min")).toBe("A minor");
+  expect(keyName("C major")).toBe("C major");
+  expect(keyName("F# minor")).toBe("F♯ minor");
+  expect(keyName("Bb major")).toBe("B♭ major");
+  expect(keyName("B minor")).toBe("B minor");
+  expect(keyName("Eb major")).toBe("E♭ major");
+  expect(keyName("Db")).toBe("D♭ major");
+  expect(keyName("Am")).toBe("A minor");
   expect(keyName("dorisch auf D")).toBe("dorisch auf D");
 });
 
 test("the values under Details leave out what the model decides itself", () => {
   expect(facts({ bpm: 84, keyscale: "A minor", beats: 4, seconds: 180 })).toBe(
-    "84 BPM, a-Moll, 4/4, 3:00",
+    "84 BPM, A minor, 4/4, 3:00",
   );
   expect(facts({ bpm: 0, keyscale: "", beats: 3, seconds: 0 })).toBe("3/4");
   expect(facts({})).toBe("");
 });
 
 test("an item's data is read leniently", () => {
-  const mark = { kind: "line", ref: "l1", line: 3, label: "Zeile 3" };
+  const mark = { kind: "line", ref: "l1", line: 3, label: "Line 3" };
   expect(marksOf(item("user", { data: { marks: [mark, 7, null] } }))).toEqual([
     mark,
   ]);
@@ -277,7 +278,7 @@ test("an item's data is read leniently", () => {
     namesOf(item("names", { data: { what: "artist", names: ["X"] } })),
   ).toEqual({ what: "artist", names: ["X"] });
   expect(namesOf(item("names")).what).toBe("title");
-  expect(fixOf(item("note", { data: { fix: "Nochmal" } }))).toBe("Nochmal");
+  expect(fixOf(item("note", { data: { fix: "Again" } }))).toBe("Again");
   expect(fixOf(item("note"))).toBe("");
   expect(planOf(take("t", { plan: "" }))).toEqual({});
   expect(planOf(take("t"))).toEqual({ bpm: 84, keyscale: "A minor", beats: 4 });

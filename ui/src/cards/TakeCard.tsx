@@ -24,7 +24,7 @@ import { Badge, Card, Current, MainAction } from "./Card";
 import { Lines } from "./Lines";
 import { Wave } from "./Wave";
 
-// A recording that can be heard: the take the server picked, the others behind "n weitere anhören".
+// A recording that can be heard: the take the server picked, the others behind "Listen to n more".
 export function TakeCard(props: {
   item: Item;
   recording: Recording;

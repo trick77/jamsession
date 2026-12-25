@@ -5,7 +5,7 @@ import { CoverArt } from "./Cover";
 import { tileHue } from "./hue";
 import { artistPath, Link, songPath } from "./route";
 
-const day = new Intl.DateTimeFormat("de-CH", {
+const day = new Intl.DateTimeFormat("en-GB", {
   day: "numeric",
   month: "short",
 });

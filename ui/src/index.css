@@ -430,7 +430,13 @@
     object-fit: cover;
   }
 
-  /* The pages a style sheet was written from. */
+  /* Where a reference comes from when no page was read, and what a search for it came to. */
+  .origin {
+    color: var(--color-dim);
+    font-size: 14px;
+  }
+
+  /* The pages a reference was written from. */
   .sources {
     display: grid;
     gap: 4px;

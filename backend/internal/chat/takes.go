@@ -18,7 +18,7 @@ const (
 	quoteClip = 60
 )
 
-// numbered is a take with the number the person sees on its card: "Aufnahme 2" is the second take of its
+// numbered is a take with the number the person sees on its card: "Recording 2" is the second take of its
 // recording, whatever became of the first. That number comes again on every recording's card, so the model is
 // given the recording's number with it: only the two together name one take.
 type numbered struct {
@@ -393,6 +393,6 @@ func (t *turn) recordFrom(a recordFromArgs) (string, error) {
 	at := clock(seconds)
 	return fmt.Sprintf("Recording from %s of %s started: one new take. The beginning up to %s is kept as it is, "+
 		"the rest is recorded again; it takes a few minutes. The new take does NOT replace anything: %s stays "+
-		`until the person takes the new one over with "Übernehmen".%s`,
+		`until the person takes the new one over with "Use this".%s`,
 		at, src.of(), at, src.of(), note), nil
 }

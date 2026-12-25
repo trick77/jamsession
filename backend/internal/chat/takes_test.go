@@ -67,7 +67,7 @@ func TestRecordFrom_markedMoment(t *testing.T) {
 		t.Fatalf("results %q", res)
 	}
 	for _, want := range []string{"Recording from 0:45 of take 2 of recording 2 started: one new take", "The beginning up to 0:45 is kept",
-		"a few minutes", "does NOT replace anything: take 2 of recording 2 stays", `"Übernehmen"`} {
+		"a few minutes", "does NOT replace anything: take 2 of recording 2 stays", `"Use this"`} {
 		if !strings.Contains(res[0], want) {
 			t.Errorf("result %q lacks %q", res[0], want)
 		}

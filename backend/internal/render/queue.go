@@ -73,8 +73,8 @@ var errNoSource = errors.New("the take to record on from is gone")
 
 // Why a take leads its recording, for the reader.
 const (
-	reasonWhole = "singt den ganzen Text"
-	reasonMost  = "singt am meisten vom Text"
+	reasonWhole = "sings all of the lyrics"
+	reasonMost  = "sings the most of the lyrics"
 	// wholeFidelity is from where on a take counts as singing all of the text: the share is a rounded float.
 	wholeFidelity = 0.995
 )

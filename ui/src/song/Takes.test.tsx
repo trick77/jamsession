@@ -38,34 +38,36 @@ function held(takes: Take[], over: Parameters<typeof recording>[0] = {}) {
 }
 
 const heard = () => take("t1", { align: "done", lines: LINES, fidelity: 0.8 });
-const card = () => screen.findByRole("article", { name: "Aufnahme" });
-const bar = () => screen.findByRole("region", { name: "Was gerade läuft" });
+const card = () => screen.findByRole("article", { name: "Recording" });
+const bar = () => screen.findByRole("region", { name: "Now playing" });
 const said = (calls: ReturnType<typeof serve>) =>
   callsTo(calls, "POST", "/api/songs/s1/messages").map((c) => c.body);
 const changed = () => FakeEventSource.all.forEach((s) => s.emit("changed"));
 
 async function unfold() {
   const rec = await card();
-  fireEvent.click(within(rec).getByRole("button", { name: "Text mitlesen" }));
+  fireEvent.click(within(rec).getByRole("button", { name: "Read along" }));
   return {
     rec,
-    block: within(rec).getByRole("group", { name: "Text zum Mitlesen" }),
+    block: within(rec).getByRole("group", { name: "Lyrics to read along" }),
   };
 }
 
-test("Text mitlesen unfolds the take's lines under their headings; a take without lines offers nothing", async () => {
+test("Read along unfolds the take's lines under their headings; a take without lines offers nothing", async () => {
   open(held([heard(), take("t2", { seconds: 188 })]));
   const rec = await card();
   expect(
-    within(rec).queryByRole("group", { name: "Text zum Mitlesen" }),
+    within(rec).queryByRole("group", { name: "Lyrics to read along" }),
   ).not.toBeInTheDocument();
-  const toggle = within(rec).getByRole("button", { name: "Text mitlesen" });
+  const toggle = within(rec).getByRole("button", { name: "Read along" });
   expect(toggle).toHaveAttribute("aria-expanded", "false");
   fireEvent.click(toggle);
   expect(toggle).toHaveAttribute("aria-expanded", "true");
-  const block = within(rec).getByRole("group", { name: "Text zum Mitlesen" });
+  const block = within(rec).getByRole("group", {
+    name: "Lyrics to read along",
+  });
   expect([...block.querySelectorAll(".tag")].map((t) => t.textContent)).toEqual(
-    ["Strophe 1", "Refrain", "Strophe 2"],
+    ["Verse 1", "Chorus", "Verse 2"],
   );
   expect(
     within(block)
@@ -89,20 +91,20 @@ test("Text mitlesen unfolds the take's lines under their headings; a take withou
 
   // The other take was never listened to.
   fireEvent.click(
-    within(rec).getByRole("button", { name: "1 weitere anhören" }),
+    within(rec).getByRole("button", { name: "Listen to 1 more" }),
   );
-  fireEvent.click(within(rec).getByRole("button", { name: /Aufnahme 2/ }));
+  fireEvent.click(within(rec).getByRole("button", { name: /^Recording 2/ }));
   expect(
-    within(rec).queryByRole("button", { name: "Text mitlesen" }),
+    within(rec).queryByRole("button", { name: "Read along" }),
   ).not.toBeInTheDocument();
   expect(
-    within(rec).queryByRole("group", { name: "Text zum Mitlesen" }),
+    within(rec).queryByRole("group", { name: "Lyrics to read along" }),
   ).not.toBeInTheDocument();
   // Back on the first one the text is still unfolded, and folds again.
-  fireEvent.click(within(rec).getByRole("button", { name: /Aufnahme 1/ }));
-  fireEvent.click(within(rec).getByRole("button", { name: "Text mitlesen" }));
+  fireEvent.click(within(rec).getByRole("button", { name: /^Recording 1/ }));
+  fireEvent.click(within(rec).getByRole("button", { name: "Read along" }));
   expect(
-    within(rec).queryByRole("group", { name: "Text zum Mitlesen" }),
+    within(rec).queryByRole("group", { name: "Lyrics to read along" }),
   ).not.toBeInTheDocument();
 });
 
@@ -121,7 +123,7 @@ test("the line being sung is highlighted and kept in view inside the block, the 
   const scrolls = vi.mocked(window.scrollTo).mock.calls.length;
 
   fireEvent.click(
-    within(rec).getByRole("button", { name: "Aufnahme 1 abspielen" }),
+    within(rec).getByRole("button", { name: "Play Recording 1" }),
   );
   const audio = FakeAudio.all[0];
   expect(current()).toBeUndefined();
@@ -174,8 +176,8 @@ test("a tap on a line plays from there; a line that is not sung cannot be tapped
   const unsung = within(block).getByText("Draussen ziehen Dörfer ohne Namen");
   expect(unsung.tagName).toBe("P");
   expect(unsung).toHaveClass("off");
-  expect(unsung).toHaveTextContent("nicht gesungen");
-  expect(within(block).getAllByText("nicht gesungen")).toHaveLength(1);
+  expect(unsung).toHaveTextContent("not sung");
+  expect(within(block).getAllByText("not sung")).toHaveLength(1);
   expect(
     within(block).queryByRole("button", { name: /Draussen/ }),
   ).not.toBeInTheDocument();
@@ -189,19 +191,19 @@ test("while the app listens the take says so in one line; a listening that faile
     held([take("t1", { align: "running" }), take("t2", { align: "queued" })]),
   );
   const rec = await card();
-  const listening = "Hört nach, wo welche Zeile gesungen wird.";
+  const listening = "Listening for where each line is sung.";
   expect(within(rec).getByText(listening)).toBeInTheDocument();
   expect(
-    within(rec).queryByRole("button", { name: "Text mitlesen" }),
+    within(rec).queryByRole("button", { name: "Read along" }),
   ).not.toBeInTheDocument();
   // The take can be heard meanwhile.
   expect(
-    within(rec).getByRole("button", { name: "Aufnahme 1 abspielen" }),
+    within(rec).getByRole("button", { name: "Play Recording 1" }),
   ).toBeEnabled();
   fireEvent.click(
-    within(rec).getByRole("button", { name: "1 weitere anhören" }),
+    within(rec).getByRole("button", { name: "Listen to 1 more" }),
   );
-  fireEvent.click(within(rec).getByRole("button", { name: /Aufnahme 2/ }));
+  fireEvent.click(within(rec).getByRole("button", { name: /^Recording 2/ }));
   expect(within(rec).getByText(listening)).toBeInTheDocument();
 
   // Done for the first, failed for the second, which is the one shown.
@@ -212,11 +214,11 @@ test("while the app listens the take says so in one line; a listening that faile
     expect(within(rec).queryByText(listening)).not.toBeInTheDocument(),
   );
   expect(
-    within(rec).queryByRole("button", { name: "Text mitlesen" }),
+    within(rec).queryByRole("button", { name: "Read along" }),
   ).not.toBeInTheDocument();
-  fireEvent.click(within(rec).getByRole("button", { name: /Aufnahme 1/ }));
+  fireEvent.click(within(rec).getByRole("button", { name: /^Recording 1/ }));
   expect(
-    within(rec).getByRole("button", { name: "Text mitlesen" }),
+    within(rec).getByRole("button", { name: "Read along" }),
   ).toBeInTheDocument();
   expect(within(rec).queryByText(listening)).not.toBeInTheDocument();
 });
@@ -225,7 +227,7 @@ test("the player bar shows the line being sung, also when the lines arrive while
   const { routes } = open(held([take("t1", { align: "running" })]));
   const rec = await card();
   fireEvent.click(
-    within(rec).getByRole("button", { name: "Aufnahme 1 abspielen" }),
+    within(rec).getByRole("button", { name: "Play Recording 1" }),
   );
   const now = await bar();
   const audio = FakeAudio.all[0];
@@ -249,16 +251,16 @@ test("the player bar shows the line being sung, also when the lines arrive while
   await waitFor(() =>
     expect(now.querySelector(".now-l")).toBeEmptyDOMElement(),
   );
-  expect(now).toHaveTextContent("Nachtzug nach Chur, Aufnahme 1");
+  expect(now).toHaveTextContent("Nachtzug nach Chur, Recording 1");
 });
 
-test("Ab hier neu sends the place that plays as the same marker Stelle markieren makes", async () => {
+test("New from here sends the place that plays as the same marker Mark this moment makes", async () => {
   const { calls } = open(held([heard(), take("t2")]));
   const rec = await card();
-  const again = within(rec).getByRole("button", { name: "Ab hier neu" });
+  const again = within(rec).getByRole("button", { name: "New from here" });
   expect(again).toBeDisabled();
   fireEvent.click(
-    within(rec).getByRole("button", { name: "Aufnahme 1 abspielen" }),
+    within(rec).getByRole("button", { name: "Play Recording 1" }),
   );
   const now = await bar();
   const audio = FakeAudio.all[0];
@@ -272,24 +274,24 @@ test("Ab hier neu sends the place that plays as the same marker Stelle markieren
   fireEvent.click(within(rec).getByRole("button", { name: "Pause" }));
   expect(again).toBeEnabled();
 
-  // What Stelle markieren puts into the composer for this place.
+  // What Mark this moment puts into the composer for this place.
   fireEvent.click(
-    within(rec).getByRole("button", { name: "Stelle markieren" }),
+    within(rec).getByRole("button", { name: "Mark this moment" }),
   );
   const pending = screen.getByRole("button", {
-    name: "Aufnahme 1, bei 0:45 entfernen",
+    name: "Remove Recording 1, at 0:45",
   });
   fireEvent.click(again);
   await waitFor(() => expect(said(calls)).toHaveLength(1));
   expect(said(calls)[0]).toEqual({
-    text: "Ab hier neu aufnehmen.",
+    text: "Record anew from here.",
     marks: [
-      { kind: "moment", ref: "t1", seconds: 45, label: "Aufnahme 1, bei 0:45" },
+      { kind: "moment", ref: "t1", seconds: 45, label: "Recording 1, at 0:45" },
     ],
   });
   // The composer keeps what the user was about to say.
   expect(pending).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Senden" }));
+  fireEvent.click(screen.getByRole("button", { name: "Send" }));
   await waitFor(() => expect(said(calls)).toHaveLength(2));
   expect((said(calls)[1] as { marks: unknown }).marks).toEqual(
     (said(calls)[0] as { marks: unknown }).marks,
@@ -297,9 +299,9 @@ test("Ab hier neu sends the place that plays as the same marker Stelle markieren
 
   // Another take of the card is not the one playing.
   fireEvent.click(
-    within(rec).getByRole("button", { name: "1 weitere anhören" }),
+    within(rec).getByRole("button", { name: "Listen to 1 more" }),
   );
-  fireEvent.click(within(rec).getByRole("button", { name: /Aufnahme 2/ }));
+  fireEvent.click(within(rec).getByRole("button", { name: /^Recording 2/ }));
   expect(again).toBeDisabled();
 });
 
@@ -308,12 +310,12 @@ test("a recording made from a place on says from where; one that no longer fits 
     held([take("t4"), take("t5")], { sourceTakeId: "t1", keepSeconds: 45.4 }),
   );
   const rec = await card();
-  expect(within(rec).getByText("1 von 2, ab 0:45 neu")).toBeInTheDocument();
+  expect(within(rec).getByText("1 of 2, new from 0:45")).toBeInTheDocument();
   fireEvent.click(
-    within(rec).getByRole("button", { name: "1 weitere anhören" }),
+    within(rec).getByRole("button", { name: "Listen to 1 more" }),
   );
-  fireEvent.click(within(rec).getByRole("button", { name: /Aufnahme 2/ }));
-  expect(within(rec).getByText("2 von 2, ab 0:45 neu")).toBeInTheDocument();
+  fireEvent.click(within(rec).getByRole("button", { name: /^Recording 2/ }));
+  expect(within(rec).getByText("2 of 2, new from 0:45")).toBeInTheDocument();
 
   routes["GET /api/songs/s1"] = () =>
     held([take("t4"), take("t5")], {
@@ -323,77 +325,77 @@ test("a recording made from a place on says from where; one that no longer fits 
     });
   changed();
   expect(
-    await within(rec).findByText("passt nicht mehr zum Text"),
+    await within(rec).findByText("no longer matches the lyrics"),
   ).toBeInTheDocument();
-  expect(within(rec).queryByText(/ab 0:45 neu/)).not.toBeInTheDocument();
+  expect(within(rec).queryByText(/new from 0:45/)).not.toBeInTheDocument();
 });
 
 test("the card leads with the take the server gave a reason, until the user picks or plays one", async () => {
   const takes = (best: string) =>
     ["t1", "t2", "t3"].map((id) =>
-      take(id, { reason: id === best ? "singt den ganzen Text" : "" }),
+      take(id, { reason: id === best ? "sings all the lyrics" : "" }),
     );
   const { routes } = open(held(takes("")));
   const rec = await card();
   // No reason yet: the first, as it was made, and nobody calls it the best.
-  expect(within(rec).getByText("1 von 3")).toBeInTheDocument();
-  expect(within(rec).getByText("Aufnahme 1.")).toBeInTheDocument();
-  expect(within(rec).queryByText(/Die beste/)).not.toBeInTheDocument();
+  expect(within(rec).getByText("1 of 3")).toBeInTheDocument();
+  expect(within(rec).getByText("Recording 1.")).toBeInTheDocument();
+  expect(within(rec).queryByText(/The best/)).not.toBeInTheDocument();
 
   // The server's pick arrives: the card follows, the takes keep their numbers.
   routes["GET /api/songs/s1"] = () => held(takes("t2"));
   changed();
-  expect(await within(rec).findByText("2 von 3")).toBeInTheDocument();
+  expect(await within(rec).findByText("2 of 3")).toBeInTheDocument();
   expect(
     within(rec)
-      .getByText(/Die beste von 3/)
+      .getByText(/The best of 3/)
       .closest("p"),
-  ).toHaveTextContent("Die beste von 3: singt den ganzen Text.");
+  ).toHaveTextContent("The best of 3: sings all the lyrics.");
   expect(
-    within(rec).getByRole("button", { name: "Aufnahme 2 abspielen" }),
+    within(rec).getByRole("button", { name: "Play Recording 2" }),
   ).toBeInTheDocument();
 
   // The user's own choice stays, whatever the server picks afterwards.
   fireEvent.click(
-    within(rec).getByRole("button", { name: "2 weitere anhören" }),
+    within(rec).getByRole("button", { name: "Listen to 2 more" }),
   );
   expect([...rec.querySelectorAll(".tk")].map((b) => b.textContent)).toEqual([
-    "Aufnahme 13:12",
-    "Aufnahme 23:12, singt den ganzen Text",
-    "Aufnahme 33:12",
+    "Recording 13:12",
+    "Recording 23:12, sings all the lyrics",
+    "Recording 33:12",
   ]);
-  fireEvent.click(within(rec).getByRole("button", { name: /^Aufnahme 1/ }));
-  expect(within(rec).getByText("1 von 3")).toBeInTheDocument();
-  expect(within(rec).getByText("Aufnahme 1.")).toBeInTheDocument();
+  fireEvent.click(within(rec).getByRole("button", { name: /^Recording 1/ }));
+  expect(within(rec).getByText("1 of 3")).toBeInTheDocument();
+  expect(within(rec).getByText("Recording 1.")).toBeInTheDocument();
   routes["GET /api/songs/s1"] = () => held(takes("t3"));
   changed();
   expect(
     await within(rec).findByRole("button", {
-      name: "Aufnahme 33:12, singt den ganzen Text",
+      name: "Recording 33:12, sings all the lyrics",
     }),
   ).toBeInTheDocument();
-  expect(within(rec).getByText("1 von 3")).toBeInTheDocument();
+  expect(within(rec).getByText("1 of 3")).toBeInTheDocument();
 });
 
 test("a take that was started stays the one shown when the server's pick comes late", async () => {
   const { routes } = open(held([take("t1"), take("t2")]));
   const rec = await card();
   fireEvent.click(
-    within(rec).getByRole("button", { name: "Aufnahme 1 abspielen" }),
+    within(rec).getByRole("button", { name: "Play Recording 1" }),
   );
-  expect(await bar()).toHaveTextContent("Aufnahme 1");
+  expect(await bar()).toHaveTextContent("Recording 1");
   routes["GET /api/songs/s1"] = () =>
-    held([take("t1"), take("t2", { reason: "singt den ganzen Text" })]);
+    held([take("t1"), take("t2", { reason: "sings all the lyrics" })]);
   changed();
   fireEvent.click(
-    within(rec).getByRole("button", { name: "1 weitere anhören" }),
+    within(rec).getByRole("button", { name: "Listen to 1 more" }),
   );
   expect(
     await within(rec).findByRole("button", {
-      name: "Aufnahme 23:12, singt den ganzen Text",
+      name: "Recording 23:12, sings all the lyrics",
     }),
   ).toBeInTheDocument();
-  expect(within(rec).getByText("1 von 2")).toBeInTheDocument();
+  expect(within(rec).getByText("1 of 2")).toBeInTheDocument();
   expect(
     within(rec).getByRole("button", { name: "Pause" }),
   ).toBeInTheDocument();
