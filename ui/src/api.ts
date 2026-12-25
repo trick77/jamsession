@@ -147,8 +147,34 @@ export type Take = {
   rating: number;
   // Why this take is shown first, in plain words; empty when there is nothing to say.
   reason: string;
+  // How far the listening for the lines is; empty when it was never asked for.
+  align: Align;
+  // What the listening found, in the order of the text; empty until it is done.
+  lines: Line[];
+  // The share of the text's lines the take sings, and the share of its sung words that are not in the text: 0 to
+  // 1, -1 while unknown.
+  fidelity: number;
+  extra: number;
   hasAudio: boolean;
   createdAt: string;
+};
+
+export type Align = "" | "queued" | "running" | "done" | "failed";
+
+// One line of the text as a take sings it.
+export type Line = {
+  // The line's number in the lyrics text, from 0, headings and blank lines counted.
+  index: number;
+  text: string;
+  // The heading the line stands under ("Verse 1").
+  section: string;
+  // A line in parentheses, sung behind the lead.
+  backing: boolean;
+  // "unsure" was placed on weak evidence; "unsung" is not in the take.
+  state: "sure" | "unsure" | "unsung";
+  // Seconds into the take; both 0 for an unsung line.
+  start: number;
+  end: number;
 };
 
 export type RecordingStatus =
@@ -162,6 +188,10 @@ export type Recording = {
   status: RecordingStatus;
   createdAt: string;
   finishedAt: string;
+  // A recording "from here on" keeps keepSeconds of that take's beginning and records the rest again; empty and 0
+  // for a recording from scratch.
+  sourceTakeId: string;
+  keepSeconds: number;
   takes: Take[];
 };
 

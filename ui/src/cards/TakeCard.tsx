@@ -1,21 +1,30 @@
-import { useState } from "react";
+import { useEffect, useId, useState } from "react";
 import {
   downloadUrl,
   rate,
   use as takeOver,
   type Item,
+  type Mark,
   type Recording,
   type Take,
 } from "../api";
 import { copy } from "../copy";
 import { clock, facts } from "../format";
-import { cardId, isActive, planOf, staleness } from "../model";
+import {
+  cardId,
+  isActive,
+  isListening,
+  leadTake,
+  planOf,
+  staleness,
+} from "../model";
 import { usePlayer, usePlayerState, type Track } from "../player";
 import { useSong } from "../song/context";
 import { Badge, Card, Current, MainAction } from "./Card";
+import { Lines } from "./Lines";
 import { Wave } from "./Wave";
 
-// A recording that can be heard: the first such take, the others behind "n weitere anhören".
+// A recording that can be heard: the take the server picked, the others behind "n weitere anhören".
 export function TakeCard(props: {
   item: Item;
   recording: Recording;
@@ -28,12 +37,21 @@ export function TakeCard(props: {
   const { recording, takes } = props;
   const song = thread.song;
   const player = usePlayer();
-  const [selectedId, setSelectedId] = useState(takes[0].id);
+  // The take the user chose or started; until then the card follows the server's pick, which may come late.
+  const [pickedId, setPickedId] = useState("");
   const [more, setMore] = useState(false);
   const [compare, setCompare] = useState(false);
-  const selected = takes.find((t) => t.id === selectedId) ?? takes[0];
+  const [reading, setReading] = useState(false);
+  const linesId = useId();
+  const best = leadTake(takes) ?? takes[0];
+  const selected = takes.find((t) => t.id === pickedId) ?? best;
   const loaded = usePlayerState((s) => s.track?.takeId === selected.id);
   const playing = usePlayerState((s) => s.playing) && loaded;
+  // "From here on" needs a place past the start: from the start it would be a whole new recording.
+  const canRetake = usePlayerState(
+    (s) => s.track?.takeId === selected.id && Math.floor(s.time) > 0,
+  );
+  const canRead = selected.align === "done" && selected.lines.length > 0;
 
   const numberOf = (take: Take) => recording.takes.indexOf(take) + 1;
   const trackOf = (take: Take): Track => ({
@@ -43,16 +61,32 @@ export function TakeCard(props: {
     coverId: song.coverId,
     label: copy.take.name(numberOf(take)),
     seconds: take.seconds,
+    lines: take.lines,
   });
+
+  // What the server learnt about a take since it was started reaches the bar too.
+  useEffect(() => {
+    for (const take of takes) player.sync(trackOf(take));
+  });
+
+  // A take that was started stays the one shown, whatever the server picks afterwards.
+  const toggle = () => {
+    setPickedId(selected.id);
+    player.toggle(trackOf(selected));
+  };
+  const playAt = (seconds: number) => {
+    setPickedId(selected.id);
+    player.playAt(trackOf(selected), seconds);
+  };
 
   const seek = (fraction: number) => {
     const length = loaded ? player.get().duration : selected.seconds;
-    player.playAt(trackOf(selected), fraction * length);
+    playAt(fraction * length);
   };
 
   // Comparing keeps the place in the song; otherwise a take that replaces the one playing starts over.
   const pick = (take: Take) => {
-    setSelectedId(take.id);
+    setPickedId(take.id);
     if (take.id === selected.id) return;
     const now = player.get();
     const here = takes.some((t) => t.id === now.track?.takeId);
@@ -61,14 +95,15 @@ export function TakeCard(props: {
     else if (now.playing) player.playAt(trackOf(take), 0);
   };
 
-  const markMoment = () => {
+  // The place that plays, as a message carries it.
+  const moment = (): Mark => {
     const seconds = Math.floor(player.get().time);
-    mark({
+    return {
       kind: "moment",
       ref: selected.id,
       seconds,
       label: copy.take.moment(numberOf(selected), clock(seconds)),
-    });
+    };
   };
 
   const setRating = (value: 1 | -1) =>
@@ -92,10 +127,14 @@ export function TakeCard(props: {
   }
   let sub = copy.take.of(numberOf(selected), recording.takes.length);
   if (stale === "lyrics") sub = copy.take.staleLyrics;
-  if (stale === "style") sub = copy.take.staleStyle;
+  else if (stale === "style") sub = copy.take.staleStyle;
+  else if (recording.sourceTakeId) {
+    sub = copy.take.retake(sub, clock(recording.keepSeconds));
+  }
 
+  // "The best" is the server's word: without its reason the take is only the first one made.
   const lead =
-    selected === takes[0] && takes.length > 1
+    selected === best && takes.length > 1 && best.reason
       ? copy.take.best(takes.length)
       : copy.take.name(numberOf(selected));
 
@@ -143,11 +182,33 @@ export function TakeCard(props: {
               ? copy.player.pause
               : copy.take.play(copy.take.name(numberOf(selected)))
           }
-          onClick={() => player.toggle(trackOf(selected))}
+          onClick={toggle}
         />
         <Wave takeId={selected.id} seed={selected.seed} onSeek={seek} />
         <span className="note tabular-nums">{clock(selected.seconds)}</span>
       </div>
+      {canRead && (
+        <div className="why">
+          <button
+            type="button"
+            className="ghost"
+            aria-expanded={reading}
+            aria-controls={linesId}
+            onClick={() => setReading((r) => !r)}
+          >
+            {copy.take.readAlong}
+          </button>
+        </div>
+      )}
+      {canRead && reading && (
+        <Lines
+          id={linesId}
+          takeId={selected.id}
+          lines={selected.lines}
+          onSeek={(line) => playAt(line.start)}
+        />
+      )}
+      {isListening(selected) && <p className="note">{copy.take.listening}</p>}
       <div className="why">
         <p className="note">
           {lead}
@@ -164,9 +225,18 @@ export function TakeCard(props: {
           className="ghost"
           disabled={!loaded}
           title={copy.take.markMomentHint}
-          onClick={markMoment}
+          onClick={() => mark(moment())}
         >
           {copy.take.markMoment}
+        </button>
+        <button
+          type="button"
+          className="ghost"
+          disabled={!canRetake}
+          title={copy.take.fromHereHint}
+          onClick={() => send(copy.take.fromHereMessage, [moment()])}
+        >
+          {copy.take.fromHere}
         </button>
         <span className="rate" role="group" aria-label={copy.take.rating}>
           <button

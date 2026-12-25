@@ -1,8 +1,9 @@
 import { createContext, useContext, useSyncExternalStore } from "react";
-import { audioUrl } from "./api";
+import { audioUrl, type Line } from "./api";
 import { copy } from "./copy";
 import { clock } from "./format";
 import { CoverArt } from "./Cover";
+import { lineAt } from "./model";
 import { Link, songPath } from "./route";
 
 // What plays: a take, and the words the bar shows for it.
@@ -16,6 +17,8 @@ export type Track = {
   label: string;
   // The take's length as the server knows it, until the audio element knows better.
   seconds: number;
+  // Where the take sings which line; empty while nobody has listened for them.
+  lines: Line[];
 };
 
 export type PlayerState = {
@@ -33,6 +36,9 @@ export type Player = {
   // Plays the track from the given second.
   playAt(track: Track, seconds: number): void;
   pause(): void;
+  // Takes over what changed about the take that is loaded (its lines were found, the song got another cover);
+  // does nothing for any other take.
+  sync(track: Track): void;
   // Forgets the track: the bar goes away.
   stop(): void;
 };
@@ -71,14 +77,21 @@ export function createPlayer(): Player {
     return el;
   };
 
+  const sync = (track: Track) => {
+    const had = state.track;
+    if (had?.takeId !== track.takeId) return;
+    if (had.coverId !== track.coverId || had.lines !== track.lines) {
+      set({ track });
+    }
+  };
+
   const load = (track: Track) => {
     const el = element();
     if (state.track?.takeId !== track.takeId) {
       el.src = audioUrl(track.takeId);
       set({ track, time: 0, duration: track.seconds });
-    } else if (state.track.coverId !== track.coverId) {
-      // The song got another cover since the take was started.
-      set({ track });
+    } else {
+      sync(track);
     }
     return el;
   };
@@ -111,6 +124,7 @@ export function createPlayer(): Player {
       start(el);
     },
     pause,
+    sync,
     stop() {
       if (audio) {
         audio.pause();
@@ -149,15 +163,27 @@ export function PlayerBar() {
   const playing = usePlayerState((s) => s.playing);
   const time = usePlayerState((s) => Math.floor(s.time));
   const progress = useProgress(track?.takeId ?? "");
+  const line = usePlayerState((s) =>
+    s.track ? (lineAt(s.track.lines, s.time)?.text ?? "") : "",
+  );
   if (!track) return null;
+  // A take with lines keeps the room for one, so the bar does not jump between two lines.
+  const sung = track.lines.length > 0;
   return (
-    <div className="now" role="region" aria-label={copy.player.region}>
+    <div
+      className={sung ? "now words" : "now"}
+      role="region"
+      aria-label={copy.player.region}
+    >
       <span className="now-cover" aria-hidden="true">
         <CoverArt seed={track.songId} title="" coverId={track.coverId} />
       </span>
-      <Link className="now-t" to={songPath(track.songId)}>
-        {copy.player.playing(track.title, track.label)}
-      </Link>
+      <span className="now-w">
+        <Link className="now-t" to={songPath(track.songId)}>
+          {copy.player.playing(track.title, track.label)}
+        </Link>
+        {sung && <span className="now-l">{line}</span>}
+      </span>
       <span className="now-bar">
         <i style={{ width: `${Math.max(0, progress) * 100}%` }} />
       </span>

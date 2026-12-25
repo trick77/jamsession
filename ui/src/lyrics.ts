@@ -31,6 +31,20 @@ export function sectionName(tag: string): string {
   return m[2] ? `${known} ${m[2]}` : known;
 }
 
+// What stands between a tag's brackets, as its heading and its arrangement note.
+function splitTag(inner: string): { tag: string; note: string } {
+  const at = NOTE.exec(inner);
+  return {
+    tag: (at ? inner.slice(0, at.index) : inner).trim(),
+    note: at ? inner.slice(at.index + at[0].length).trim() : "",
+  };
+}
+
+// A heading as a take's line carries it ("Verse 1", with or without a note), in the interface's words.
+export function sectionLabel(section: string): string {
+  return sectionName(splitTag(section).tag);
+}
+
 export function parseLyrics(body: string): Section[] {
   const sections: Section[] = [];
   let n = 0;
@@ -39,9 +53,7 @@ export function parseLyrics(body: string): Section[] {
     if (!text) continue;
     const tagged = TAG.exec(text);
     if (tagged) {
-      const at = NOTE.exec(tagged[1]);
-      const tag = (at ? tagged[1].slice(0, at.index) : tagged[1]).trim();
-      const note = at ? tagged[1].slice(at.index + at[0].length).trim() : "";
+      const { tag, note } = splitTag(tagged[1]);
       sections.push({ tag, name: sectionName(tag), note, lines: [] });
       continue;
     }
