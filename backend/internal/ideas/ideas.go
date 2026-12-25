@@ -82,12 +82,14 @@ func (s *Service) newest(ctx context.Context) (store.Ideas, error) {
 
 // Current implements api.Ideas.
 func (s *Service) Current(ctx context.Context) (api.IdeaSet, error) {
+	// Read under the lock: a writing that ends takes it to say so, and has stored its set by then. Read before,
+	// a set that was just replaced would still look old and start a second writing.
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	set, err := s.newest(ctx)
 	if err != nil {
 		return api.IdeaSet{}, err
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	now := s.now()
 	old := set.Seq == 0 || now.Sub(set.CreatedAt) >= MaxAge
 	rested := s.failed.IsZero() || now.Sub(s.failed) >= retryAfter
