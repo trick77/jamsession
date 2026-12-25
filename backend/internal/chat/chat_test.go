@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/trick77/ship/kit/waittest"
@@ -176,15 +177,34 @@ func (f *fakeRecorder) recordings() []recorded {
 type fakeNotifier struct {
 	mu sync.Mutex
 	n  map[string]int
+	// on, when set, is asked at every change what a watcher would then read; its answers are kept in read.
+	on   func(songID string) bool
+	read []bool
 }
 
 func (f *fakeNotifier) Changed(songID string) {
+	f.mu.Lock()
+	on := f.on
+	f.mu.Unlock()
+	var got bool
+	if on != nil {
+		got = on(songID) // outside the lock, as a watcher reads
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.n == nil {
 		f.n = map[string]int{}
 	}
 	f.n[songID]++
+	if on != nil {
+		f.read = append(f.read, got)
+	}
+}
+
+func (f *fakeNotifier) reads() []bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.read)
 }
 
 func (f *fakeNotifier) count(songID string) int {
@@ -371,6 +391,9 @@ func TestFirstTurn(t *testing.T) {
 	if th.Song.LyricsID != lyrics.ID || th.Song.StyleID != style.ID {
 		t.Errorf("the first versions do not count: %+v", th.Song)
 	}
+	if lyrics.BaseID != "" {
+		t.Errorf("a first draft names %q as its base", lyrics.BaseID)
+	}
 	if th.Items[2].Ref != lyrics.ID || th.Items[3].Ref != style.ID {
 		t.Errorf("cards point at %q and %q", th.Items[2].Ref, th.Items[3].Ref)
 	}
@@ -487,6 +510,9 @@ func TestLaterChangeDoesNotCount(t *testing.T) {
 	if th.Items[1].Ref != th.Lyrics[1].ID || th.Items[2].Ref != th.Styles[1].ID {
 		t.Errorf("cards do not show the new versions")
 	}
+	if got := th.Lyrics[1].BaseID; got != lyrics.ID {
+		t.Errorf("the new version's base is %q, want the version that counts %q", got, lyrics.ID)
+	}
 	if len(e.rec.recordings()) != 0 {
 		t.Errorf("a change recorded by itself: %+v", e.rec.recordings())
 	}
@@ -522,6 +548,9 @@ func TestLaterChangeDoesNotCount(t *testing.T) {
 	if lr := e.studio.lyrics[1]; lr.Lyrics != th.Lyrics[1].Body || len(lr.Lines) != 0 {
 		t.Errorf("second lyrics request started from %q with lines %v", lr.Lyrics, lr.Lines)
 	}
+	if got := th.Lyrics[2].BaseID; got != th.Lyrics[1].ID {
+		t.Errorf("the refined version's base is %q, want the proposal %q", got, th.Lyrics[1].ID)
+	}
 	if sr := e.studio.styles[1]; sr.Style.Summary != "neu: langsamer" {
 		t.Errorf("second style request started from %+v", sr.Style)
 	}
@@ -535,6 +564,96 @@ func TestLaterChangeDoesNotCount(t *testing.T) {
 		!strings.HasPrefix(second.Messages[1].Text, "Mach das trauriger und langsamer\n(The person points at: line 2") ||
 		second.Messages[2].Text != "Die neue Fassung liegt bereit. Übernimm sie, wenn sie dir gefällt." {
 		t.Errorf("rebuilt conversation: %+v", second.Messages)
+	}
+}
+
+func TestChangeLyrics_baseIsTheMarkedVersion(t *testing.T) {
+	e := newEnv(t, script(does(call(toolChangeLyrics, `{"instruction":"wärmer"}`)), says("Gemacht.")))
+	s, current, _ := e.written()
+	// A proposal that was not taken over, and one after it: the line is marked in the middle one.
+	marked, err := e.st.AddLyricsFrom(t.Context(), s.ID, current.ID, "[Verse 1]\nEine andere Zeile", "de")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.st.AddLyricsFrom(t.Context(), s.ID, current.ID, "[Verse 1]\nNoch eine", "de"); err != nil {
+		t.Fatal(err)
+	}
+	e.say(s.ID, "die hier wärmer", api.Mark{Kind: api.MarkLine, Ref: marked.ID, Line: 1, Label: "Strophe 1, Zeile 1"})
+
+	th := e.answered(s.ID, store.ItemAssistant, 1)
+	if len(th.Lyrics) != 4 {
+		t.Fatalf("lyrics versions %d, want 4", len(th.Lyrics))
+	}
+	if got := th.Lyrics[3].BaseID; got != marked.ID {
+		t.Errorf("base %q, want the version the line was marked in %q (current %q)", got, marked.ID, current.ID)
+	}
+	if lr := e.studio.lyrics[0]; lr.Lyrics != marked.Body {
+		t.Errorf("rewritten from %q", lr.Lyrics)
+	}
+}
+
+// TestToolSchemas checks what every endpoint that validates function schemas checks: no null anywhere, and
+// "required" either absent or a list of names the function has.
+func TestToolSchemas(t *testing.T) {
+	var noNull func(path string, v any)
+	noNull = func(path string, v any) {
+		switch v := v.(type) {
+		case nil:
+			t.Errorf("%s is null", path)
+		case map[string]any:
+			for k, sub := range v {
+				noNull(path+"."+k, sub)
+			}
+		case []any:
+			for i, sub := range v {
+				noNull(fmt.Sprintf("%s[%d]", path, i), sub)
+			}
+		}
+	}
+	seen := map[string]bool{}
+	for _, tool := range tools {
+		if tool.Name == "" || seen[tool.Name] {
+			t.Errorf("function name %q is empty or used twice", tool.Name)
+		}
+		seen[tool.Name] = true
+		raw, err := json.Marshal(tool.Parameters)
+		if err != nil {
+			t.Fatalf("%s: %v", tool.Name, err)
+		}
+		var schema map[string]any
+		if err := json.Unmarshal(raw, &schema); err != nil {
+			t.Fatalf("%s: parameters %s are not an object: %v", tool.Name, raw, err)
+		}
+		noNull(tool.Name, schema)
+		if schema["type"] != "object" {
+			t.Errorf("%s: type %v, want object", tool.Name, schema["type"])
+		}
+		props, ok := schema["properties"].(map[string]any)
+		if !ok {
+			t.Errorf("%s: properties %v, want an object", tool.Name, schema["properties"])
+		}
+		required, has := schema["required"]
+		if !has {
+			continue
+		}
+		names, ok := required.([]any)
+		if !ok || len(names) == 0 {
+			t.Errorf("%s: required is %s, want it left out or a list of names", tool.Name, raw)
+			continue
+		}
+		for _, n := range names {
+			name, ok := n.(string)
+			if _, known := props[name]; !ok || !known {
+				t.Errorf("%s: required names %v, which is no property", tool.Name, n)
+			}
+		}
+	}
+	if len(seen) != 9 {
+		t.Errorf("%d functions checked, want all 9", len(seen))
+	}
+	// The function without a required argument is the one that was sent with "required": null.
+	if raw, _ := json.Marshal(object(nil, map[string]any{})); strings.Contains(string(raw), "required") {
+		t.Errorf("an object with nothing required says %s", raw)
 	}
 }
 
@@ -781,6 +900,9 @@ func TestFailingTurnLeavesANote(t *testing.T) {
 		if e.note.count(s.ID) < before+2 {
 			t.Error("the note was not announced")
 		}
+		if th := e.thread(s.ID); strings.Contains(th.Items[len(th.Items)-1].Data, "marks") {
+			t.Errorf("a message without marks left a note with some: %s", th.Items[len(th.Items)-1].Data)
+		}
 	})
 	t.Run("the model fails", func(t *testing.T) {
 		e := newEnv(t, func(context.Context, llmwire.ChatRequest) (*llmwire.ChatResponse, error) {
@@ -805,9 +927,33 @@ func TestFailingTurnLeavesANote(t *testing.T) {
 	t.Run("the text is too long", func(t *testing.T) {
 		e := newEnv(t, script(does(call(toolChangeLyrics, `{"instruction":"länger"}`))))
 		e.studio.err = fmt.Errorf("studio: lyrics-1: %w", studio.ErrLyricsTooLong)
-		s, _, _ := e.written()
-		e.say(s.ID, "viel länger")
+		s, l, _ := e.written()
+		e.say(s.ID, "viel länger", api.Mark{Kind: api.MarkLine, Ref: l.ID, Line: 1, Label: "Strophe 1, Zeile 1"})
 		check(t, e, s.ID, "viel länger", sayTooLong, fixTooLong)
+		// The fix is another message than the one that failed: what that one pointed at is not its business.
+		if th := e.thread(s.ID); strings.Contains(th.Items[len(th.Items)-1].Data, "marks") {
+			t.Errorf("a fix in other words carries the failed message's marks: %s", th.Items[len(th.Items)-1].Data)
+		}
+	})
+	t.Run("the failed message's marks come back with it", func(t *testing.T) {
+		e := newEnv(t, script(does(call(toolChangeLyrics, `{"instruction":"anders"}`))))
+		e.studio.err = errors.New("upstream said no")
+		s, l, _ := e.written()
+		marks := []api.Mark{
+			{Kind: api.MarkLine, Ref: l.ID, Line: 2, Label: "Strophe 1, Zeile 2"},
+			{Kind: api.MarkMoment, Ref: "take1", Seconds: 42, Label: "0:42"},
+		}
+		e.say(s.ID, "mach das anders", marks...)
+		check(t, e, s.ID, "mach das anders", sayFailed, "mach das anders")
+		th := e.thread(s.ID)
+		var note struct {
+			Fix   string
+			Marks []api.Mark
+		}
+		raw := th.Items[len(th.Items)-1].Data
+		if err := json.Unmarshal([]byte(raw), &note); err != nil || !slices.Equal(note.Marks, marks) {
+			t.Errorf("note data %s (%v), want the marks %+v", raw, err, marks)
+		}
 	})
 	t.Run("a panic", func(t *testing.T) {
 		e := newEnv(t, script(does(call(toolWriteSong, `{"idea":"x"}`))))
@@ -857,10 +1003,19 @@ func TestOneAnswerPerSong(t *testing.T) {
 	})
 	a, _, _ := e.written()
 	b, _, _ := e.written()
+	if e.chat.Answering(a.ID) || e.chat.Answering("no such song") {
+		t.Error("answering before anything was said")
+	}
 
 	e.say(a.ID, "erste")
+	if !e.chat.Answering(a.ID) {
+		t.Error("not answering right after a message was taken")
+	}
 	if got := waittest.Recv(t, "the first answer to start", entered); got != "erste" {
 		t.Fatalf("started %q", got)
+	}
+	if !e.chat.Answering(a.ID) || e.chat.Answering(b.ID) {
+		t.Errorf("answering: %v for the song being answered, %v for the other", e.chat.Answering(a.ID), e.chat.Answering(b.ID))
 	}
 	e.say(a.ID, "zweite")
 	// Another song is answered meanwhile: answers run, so the second message could have started.
@@ -877,6 +1032,10 @@ func TestOneAnswerPerSong(t *testing.T) {
 	}
 	if got := kinds(e.thread(a.ID)); got != "user user" {
 		t.Fatalf("thread %q: both messages are stored, none answered", got)
+	}
+	if !e.chat.Answering(a.ID) || e.chat.Answering(b.ID) {
+		t.Errorf("answering: %v for the song with a message waiting, %v for the one that is answered",
+			e.chat.Answering(a.ID), e.chat.Answering(b.ID))
 	}
 
 	close(release)
@@ -908,6 +1067,174 @@ func TestOneAnswerPerSong(t *testing.T) {
 		defer e.chat.mu.Unlock()
 		return len(e.chat.lines) == 0
 	})
+	if e.chat.Answering(a.ID) {
+		t.Error("answering after every message was answered")
+	}
+}
+
+// A watcher reads the thread whenever it is told of a change. What it reads last must be the truth: told of the
+// message it finds the song being answered, and it is told again once it no longer is.
+func TestAnswering_asWatchersReadIt(t *testing.T) {
+	e := newEnv(t, script(says("Gern.")))
+	s, _, _ := e.written()
+	e.note.mu.Lock()
+	e.note.on = e.chat.Answering
+	e.note.mu.Unlock()
+
+	e.say(s.ID, "hallo")
+	e.answered(s.ID, store.ItemAssistant, 1)
+	waittest.For(t, "a change after which the song is no longer being answered", func() bool {
+		reads := e.note.reads()
+		return len(reads) > 0 && !reads[len(reads)-1]
+	})
+	reads := e.note.reads()
+	// The message, the answer, the end: at least these three were announced.
+	if len(reads) < 3 || !reads[0] || !reads[1] {
+		t.Errorf("a watcher read answering as %v, want true from the message on and false only at the end", reads)
+	}
+	if e.chat.Answering(s.ID) {
+		t.Error("still answering")
+	}
+}
+
+// Cancel is what the HTTP layer calls before it deletes a song: when it returns, the answer must be over, its
+// note written, and nothing of it may follow.
+func TestCancel_returnsOnceTheAnswerHasEnded(t *testing.T) {
+	entered := make(chan struct{}, 1)
+	stopped := make(chan struct{})
+	release := make(chan struct{})
+	e := newEnv(t, func(ctx context.Context, _ llmwire.ChatRequest) (*llmwire.ChatResponse, error) {
+		entered <- struct{}{}
+		<-ctx.Done()
+		close(stopped)
+		<-release // the answer takes its time to end
+		return nil, ctx.Err()
+	})
+	// Registered after the env's own cleanup, so it runs before it: a failed test must not leave the answer held.
+	free := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(free)
+
+	s, _, _ := e.written()
+	e.say(s.ID, "erste")
+	waittest.Recv(t, "the answer to start", entered)
+	e.say(s.ID, "zweite")
+
+	type seen struct {
+		kinds     string
+		answering bool
+		err       error
+	}
+	returned := make(chan seen, 2)
+	for range 2 { // twice at once: both wait for the same answer
+		go func() {
+			e.chat.Cancel(s.ID)
+			th, err := e.st.Thread(context.Background(), s.ID)
+			returned <- seen{kinds(th), e.chat.Answering(s.ID), err}
+		}()
+	}
+	// The answer's context has ended, so a Cancel that only stops and does not wait could have returned by now.
+	waittest.Done(t, "the answer to be stopped", stopped)
+	select {
+	case got := <-returned:
+		t.Fatalf("Cancel returned while the answer was still ending (thread %q)", got.kinds)
+	default:
+	}
+	if !e.chat.Answering(s.ID) {
+		t.Error("not answering while the answer is still ending")
+	}
+
+	free()
+	for range 2 {
+		got := waittest.Recv(t, "Cancel to return", returned)
+		if got.err != nil || got.kinds != "user user note" || got.answering {
+			t.Errorf("when Cancel returned: thread %q, answering %v, err %v; want the note written and nothing answering",
+				got.kinds, got.answering, got.err)
+		}
+	}
+	e.chat.Cancel(s.ID) // nothing runs any more
+
+	waittest.For(t, "the line to be dropped", func() bool {
+		e.chat.mu.Lock()
+		defer e.chat.mu.Unlock()
+		return len(e.chat.lines) == 0
+	})
+	// The message that waited could have been answered now; it was dropped with the stop.
+	if n := len(e.llm.requests()); n != 1 {
+		t.Errorf("model calls %d, want 1: nothing may be answered after the stop", n)
+	}
+	if got := kinds(e.thread(s.ID)); got != "user user note" {
+		t.Errorf("thread %q after the stop", got)
+	}
+}
+
+// A function in flight is abandoned through the answer's context, so Cancel does not wait for it to finish.
+func TestCancel_abandonsAFunctionInFlight(t *testing.T) {
+	e := newEnv(t, script(does(call(toolRecord, `{}`))))
+	entered := make(chan struct{})
+	rec := &blockingRecorder{entered: entered}
+	e.chat.rec = rec
+	s, _, _ := e.written()
+	e.say(s.ID, "nimm auf")
+	waittest.Done(t, "the recording to be asked for", entered)
+
+	e.chat.Cancel(s.ID)
+	// Cancel returned, so all of this holds now, without waiting for it.
+	th := e.thread(s.ID)
+	if got, want := kinds(th), "user note"; got != want {
+		t.Fatalf("thread %q, want %q", got, want)
+	}
+	if th.Items[1].Text != sayStopped || e.chat.Answering(s.ID) {
+		t.Errorf("note %q, answering %v", th.Items[1].Text, e.chat.Answering(s.ID))
+	}
+	if !rec.abandoned.Load() {
+		t.Error("the function in flight was not ended through its context")
+	}
+}
+
+// blockingRecorder never records: it holds the call until its context ends.
+type blockingRecorder struct {
+	fakeRecorder
+	entered   chan struct{}
+	abandoned atomic.Bool
+}
+
+func (r *blockingRecorder) Record(ctx context.Context, _, _, _ string, _ int) (string, error) {
+	close(r.entered)
+	<-ctx.Done()
+	r.abandoned.Store(true)
+	return "", ctx.Err()
+}
+
+func TestCancel_duringShutdown(t *testing.T) {
+	entered := make(chan struct{}, 1)
+	e := newEnv(t, func(ctx context.Context, _ llmwire.ChatRequest) (*llmwire.ChatResponse, error) {
+		entered <- struct{}{}
+		<-ctx.Done()
+		return nil, ctx.Err()
+	})
+	s, _, _ := e.written()
+	e.say(s.ID, "hallo")
+	waittest.Recv(t, "the answer to start", entered)
+
+	// Shutdown waits for the answer, which only a stop ends.
+	done := make(chan error, 1)
+	go func() { done <- e.chat.Shutdown(waittest.Context(t)) }()
+	waittest.For(t, "Shutdown to take no more messages", func() bool {
+		e.chat.mu.Lock()
+		defer e.chat.mu.Unlock()
+		return e.chat.closed
+	})
+	e.chat.Cancel(s.ID)
+	if got, want := kinds(e.thread(s.ID)), "user note"; got != want {
+		t.Errorf("thread %q when Cancel returned, want %q", got, want)
+	}
+	if err := waittest.Recv(t, "Shutdown to return", done); err != nil {
+		t.Errorf("Shutdown: %v", err)
+	}
+	e.chat.Cancel(s.ID) // after Shutdown: nothing to stop, nothing to wait for
+	if e.chat.Answering(s.ID) {
+		t.Error("answering after Shutdown")
+	}
 }
 
 func TestCancel(t *testing.T) {

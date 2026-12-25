@@ -107,7 +107,7 @@ func draftAnswer(t *testing.T, over map[string]any) string {
 
 func TestDraft(t *testing.T) {
 	messy := "```\n**Verse 1**\n1. Der Bus fährt ohne mich 🚌\n2. Ich weiß, es   ist spät\n*guitar solo*\n" +
-		"Chorus:\nKomm heim, komm heim\n[Bridge: Whispered] Nur ein Wort\n\n\n\n[Outro – Piano Fades Out]\n```"
+		"Chorus:\n3. Komm heim, komm heim\n[Bridge: Whispered] 4. Nur ein Wort\n\n\n\n[Outro – Piano Fades Out]\n```"
 	s, llm, runs := newStudio("Here you go:\n```json\n" + draftAnswer(t, map[string]any{
 		"titles":   []string{" \"Komm heim\" ", "Linie 31", "komm HEIM", "Straße", "Fünfter"},
 		"language": "DE-ch",

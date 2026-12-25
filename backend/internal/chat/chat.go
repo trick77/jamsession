@@ -29,6 +29,7 @@ type Store interface {
 	Thread(ctx context.Context, songID string) (store.Thread, error)
 	AddItem(ctx context.Context, it store.Item) (store.Item, error)
 	AddLyrics(ctx context.Context, songID, body, language string) (store.Lyrics, error)
+	AddLyricsFrom(ctx context.Context, songID, baseID, body, language string) (store.Lyrics, error)
 	AddStyle(ctx context.Context, st store.Style) (store.Style, error)
 	UseLyrics(ctx context.Context, songID, lyricsID string) error
 	UseStyle(ctx context.Context, songID, styleID string) error
@@ -102,6 +103,8 @@ type line struct {
 	waiting []job
 	// cancel stops the answer being written; nil between answers.
 	cancel context.CancelFunc
+	// ended is closed once the answer being written has ended, its note included; nil between answers.
+	ended chan struct{}
 }
 
 // job is a stored message that wants an answer.
@@ -154,10 +157,8 @@ func (c *Chat) Say(ctx context.Context, songID string, msg api.Message) error {
 	if err != nil {
 		return err
 	}
-	c.notify.Changed(songID)
 
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	l := c.lines[songID]
 	if l == nil {
 		l = &line{}
@@ -166,22 +167,49 @@ func (c *Chat) Say(ctx context.Context, songID string, msg api.Message) error {
 		go c.work(songID)
 	}
 	l.waiting = append(l.waiting, job{item: item, msg: msg})
+	c.mu.Unlock()
+	// Told only now: whoever reads the thread on this must already find the song being answered.
+	c.notify.Changed(songID)
 	return nil
 }
 
 // Cancel stops the answer being written for the song and drops the messages waiting behind it: who says stop
-// does not want the next answer to start instead.
+// does not want the next answer to start instead. It returns once that answer has ended, so nothing of it reaches
+// the thread or the recording queue afterwards. The answer ends as soon as its context does; what it was waiting
+// for is abandoned through that context.
 func (c *Chat) Cancel(songID string) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	l := c.lines[songID]
 	if l == nil {
+		c.mu.Unlock()
 		return
 	}
+	dropped := len(l.waiting) > 0
 	l.waiting = nil
+	ended := l.ended
 	if l.cancel != nil {
 		l.cancel()
 	}
+	c.mu.Unlock()
+
+	if ended != nil {
+		// Waited for without the lock: the answer needs it to end. It tells the watchers itself.
+		<-ended
+		return
+	}
+	if dropped {
+		// No answer was being written, so none will tell that the song is no longer waiting for one.
+		c.notify.Changed(songID)
+	}
+}
+
+// Answering reports whether an answer for the song is being written or a message of it waits its turn. It is kept
+// in memory only: after a restart nothing is being answered.
+func (c *Chat) Answering(songID string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	l := c.lines[songID]
+	return l != nil && (l.ended != nil || len(l.waiting) > 0)
 }
 
 // Shutdown takes no more messages and waits for the answers being written and waiting. When ctx ends first it
@@ -220,15 +248,20 @@ func (c *Chat) work(songID string) {
 		j := l.waiting[0]
 		l.waiting = l.waiting[1:]
 		ctx, cancel := context.WithCancel(c.base)
-		l.cancel = cancel
+		ended := make(chan struct{})
+		l.cancel, l.ended = cancel, ended
 		c.mu.Unlock()
 
 		c.answer(ctx, songID, j)
 
 		c.mu.Lock()
-		l.cancel = nil
+		l.cancel, l.ended = nil, nil
 		c.mu.Unlock()
 		cancel()
+		// The answer's last write was announced while it still counted as being written; this tells that it no
+		// longer is. Before ended closes: who waited for the answer to end hears nothing of it afterwards.
+		c.notify.Changed(songID)
+		close(ended)
 	}
 }
 
@@ -250,7 +283,12 @@ func (c *Chat) answer(ctx context.Context, songID string, j job) {
 	default:
 		c.log.ErrorContext(ctx, "chat: turn failed", "song", songID, "err", err)
 	}
-	data, _ := json.Marshal(map[string]string{"fix": fix})
+	fields := map[string]any{"fix": fix}
+	if fix == j.msg.Text && len(j.msg.Marks) > 0 {
+		// Sending the message again must point at what it pointed at; a fix in other words points at nothing.
+		fields["marks"] = j.msg.Marks
+	}
+	data, _ := json.Marshal(fields)
 	// The note is written even though the turn's context may be over.
 	_, err = c.store.AddItem(context.WithoutCancel(ctx), store.Item{
 		SongID: songID, Kind: store.ItemNote, Text: text, Data: string(data),

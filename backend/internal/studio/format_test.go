@@ -17,10 +17,35 @@ func TestFormatLyrics(t *testing.T) {
 			"  [Verse 1]  \n   a    b  \n",
 			"[Verse 1]\na b",
 		},
-		"numbering, bullets, emoji": {
-			"[Verse 1]\n1. eins\n2) zwei 🎵\n- drei\n• vier ✨",
+		"numbering, emoji": {
+			"[Verse 1]\n1. eins\n2) zwei 🎵\n3. drei\nvier ✨",
 			"[Verse 1]\neins\nzwei\ndrei\nvier",
 		},
+		"numbering that starts over with each section": {
+			"**Verse 1**\n1. eins\n2. zwei\n[Chorus] 1. drei\n2. vier",
+			"[Verse 1]\neins\nzwei\n\n[Chorus]\ndrei\nvier",
+		},
+		"bullets": {
+			"[Verse 1]\n- eins\n- zwei\n- drei\nvier",
+			"[Verse 1]\neins\nzwei\ndrei\nvier",
+		},
+		"dots as bullets, a dash of speech among them": {
+			"[Verse 1]\n• eins\n• – Wer bist du?\n• drei",
+			"[Verse 1]\neins\n– Wer bist du?\ndrei",
+		},
+		"a line that begins with an ordinal stays whole": {
+			"[Verse 1]\n24. Dezember, der Bahnhof leer\nDer Zug kommt nicht\n1. Klasse fährt ohne mich",
+			"[Verse 1]\n24. Dezember, der Bahnhof leer\nDer Zug kommt nicht\n1. Klasse fährt ohne mich",
+		},
+		"ordinals that do not count up are no list": {
+			"[Verse 1]\n24. Dezember, der Bahnhof leer\n25. Dezember, ich bin noch hier\nDer Zug kommt nicht",
+			"[Verse 1]\n24. Dezember, der Bahnhof leer\n25. Dezember, ich bin noch hier\nDer Zug kommt nicht",
+		},
+		"a line that begins with a dash of speech stays whole": {
+			"[Verse 1]\n– Wer bist du?, fragt sie\nIch sage nichts\n- und geh\nDie Tür fällt zu",
+			"[Verse 1]\n– Wer bist du?, fragt sie\nIch sage nichts\n- und geh\nDie Tür fällt zu",
+		},
+		"one marked line of one is no list": {"- nur ich", "- nur ich"},
 		"headings become tags": {
 			"## Verse 1\na\nChorus:\nb\n**Bridge**\nc\nPre-Chorus:\nd",
 			"[Verse 1]\na\n\n[Chorus]\nb\n\n[Bridge]\nc\n\n[Pre-Chorus]\nd",
@@ -101,8 +126,25 @@ func TestCleanCaption(t *testing.T) {
 }
 
 func TestUnwanted(t *testing.T) {
-	avoid := []string{"autotune", "trap hi-hats", "ab"}
+	avoid := []string{"autotune", "trap hi-hats", "ab", "rap", "Saxofon"}
 	for phrase, want := range map[string]bool{
+		// A short name matches as a whole word only, plural included.
+		"rap vocals":              true,
+		"melodic raps":            true,
+		"trap-style hi-hats":      false,
+		"extra punchy drums":      false,
+		"rapid strumming":         false,
+		"rapped verse":            false,
+		"wrap-around pads":        false,
+		"contra punk":             false,
+		"autotuned lead vocal":    true,
+		"a trap hi-hat pattern":   true,
+		"Trap-Hi-Hats":            true,
+		"langes Saxofonsolo":      true,
+		"two saxofones":           true,
+		"semiautotune":            false,
+		"trap beat, hi and loud":  false,
+		"hi hats over a trap kit": false,
 		"no autotune":               true,
 		"without drums":             true,
 		"drum-free mix":             true,
