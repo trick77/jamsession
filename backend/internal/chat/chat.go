@@ -36,6 +36,7 @@ type Store interface {
 	AddSheetAlias(ctx context.Context, id, key string) error
 	UseSheet(ctx context.Context, id string) error
 	RewriteSheet(ctx context.Context, sh store.Sheet) error
+	SetSheetLyrics(ctx context.Context, id, lyrics, language, source string) error
 	Thread(ctx context.Context, songID string) (store.Thread, error)
 	AddItem(ctx context.Context, it store.Item) (store.Item, error)
 	AddLyrics(ctx context.Context, songID, body, language string) (store.Lyrics, error)
@@ -57,6 +58,7 @@ type Studio interface {
 	ChangeStyle(ctx context.Context, req studio.StyleRequest) (store.Style, error)
 	SuggestNames(ctx context.Context, req studio.NamesRequest) ([]string, error)
 	StyleSheet(ctx context.Context, req studio.SheetRequest) (studio.Sheet, error)
+	SongWords(ctx context.Context, req studio.WordsRequest) (studio.Words, error)
 	CoverBrief(ctx context.Context, req studio.CoverBriefRequest) (api.CoverRequest, error)
 }
 
@@ -77,6 +79,9 @@ type Config struct {
 	// Searcher is the web search a reference is read up with when the person asks for it; nil where there is
 	// none. A reference is first written from what the writing model knows, with or without it.
 	Searcher api.Searcher
+	// Fetcher reads the pages a search found, for the words of a song that exists; nil where there is none.
+	// Such words can then not be looked up.
+	Fetcher api.Fetcher
 	// LLM holds the conversation with the model of the registry id Model.
 	LLM   LLM
 	Model string
@@ -102,6 +107,7 @@ type Chat struct {
 	notify api.Notifier
 	paint  api.Painter  // nil without an image service
 	search api.Searcher // nil without a web search
+	fetch  api.Fetcher  // nil without a way to read a page
 	llm    LLM
 	model  string
 	log    *slog.Logger
@@ -141,7 +147,7 @@ func New(cfg Config) *Chat {
 	base, stop := context.WithCancel(context.Background())
 	return &Chat{
 		store: cfg.Store, studio: cfg.Studio, rec: cfg.Recorder, notify: cfg.Notifier,
-		paint: cfg.Painter, search: cfg.Searcher,
+		paint: cfg.Painter, search: cfg.Searcher, fetch: cfg.Fetcher,
 		llm: cfg.LLM, model: cfg.Model, log: cfg.Log,
 		base: base, stop: stop, lines: map[string]*line{},
 	}

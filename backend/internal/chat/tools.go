@@ -26,6 +26,7 @@ const (
 	toolExclude         = "exclude"
 	toolRemoveExclusion = "remove_exclusion"
 	toolLookUpStyle     = "look_up_style"
+	toolLookUpLyrics    = "look_up_lyrics"
 	toolMakeCover       = "make_cover"
 	toolChangeCover     = "change_cover"
 	toolSetAlbum        = "set_album"
@@ -105,6 +106,15 @@ var tools = []llmwire.Tool{
 		Parameters: object([]string{"query"}, map[string]any{
 			"query": str(`What the person named, and nothing else: the song with who it is by, the artist, or the genre.`),
 			"song":  boolean("True when the query names one particular song."),
+		}),
+	},
+	{
+		Name: toolLookUpLyrics,
+		Description: "Get the words of a song that exists and put them on a card as a version of this song's " +
+			"text: those kept for it, else looked up on the web and kept. For working with them: translating, " +
+			"rewriting, singing them anew.",
+		Parameters: object([]string{"query"}, map[string]any{
+			"query": str(`The song with who it is by, and nothing else ("Autobahn by Kraftwerk").`),
 		}),
 	},
 	{
@@ -261,6 +271,14 @@ func (t *turn) run(call llmwire.ToolCall) (string, error) {
 			return refusal("nothing to look up given"), nil
 		}
 		return t.lookUpStyle(strings.TrimSpace(a.Query), a.Song)
+	case toolLookUpLyrics:
+		var a struct {
+			Query string `json:"query"`
+		}
+		if !parse(&a) || strings.TrimSpace(a.Query) == "" {
+			return refusal("no song named"), nil
+		}
+		return t.lookUpLyrics(strings.TrimSpace(a.Query))
 	case toolMakeCover:
 		var a struct {
 			Instruction string `json:"instruction"`
@@ -661,7 +679,9 @@ func (t *turn) changeStyle(a changeArgs) (string, error) {
 	if !ok {
 		base, ok = latestStyle(th)
 	}
-	if !ok {
+	// A song that got its words from one that exists has a text and no style yet: its first style is written
+	// from nothing but the words and the instruction.
+	if _, hasText := latestLyrics(th); !ok && !hasText {
 		return refusal("the song has no style yet; write it with %s", toolWriteSong), nil
 	}
 	var sheet *store.Sheet

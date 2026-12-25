@@ -112,6 +112,11 @@ type fakeStudio struct {
 	draft    studio.Draft
 	// sheet, when set, changes the style sheet the fake would write: what it describes and how well it knows it.
 	sheet func(*studio.Sheet)
+	// words are the requests for a song's words; wordsName, when set, is the name the fake gives the song, and
+	// wordsErr fails the request.
+	words     []studio.WordsRequest
+	wordsName string
+	wordsErr  error
 }
 
 // theTraits is what the fake studio writes into every style sheet.
@@ -131,6 +136,56 @@ func (f *fakeStudio) StyleSheet(_ context.Context, req studio.SheetRequest) (stu
 		f.sheet(&sh)
 	}
 	return sh, f.sheetErr
+}
+
+// theWords are the words the fake studio finds on the pages of every song.
+const theWords = "[Verse 1]\nDer Zug fährt los\nIch weiss nicht wohin\n\n[Chorus]\nNach Chur, nach Chur"
+
+// SongWords finds theWords on the first page it is given, under the name asked by; none without a page.
+func (f *fakeStudio) SongWords(_ context.Context, req studio.WordsRequest) (studio.Words, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.words = append(f.words, req)
+	if f.wordsErr != nil {
+		return studio.Words{}, f.wordsErr
+	}
+	if len(req.Pages) == 0 {
+		return studio.Words{}, studio.ErrNoWords
+	}
+	name := req.Query
+	if f.wordsName != "" {
+		name = f.wordsName
+	}
+	return studio.Words{Name: name, Lyrics: theWords, Language: "de", Source: req.Pages[0].URL}, nil
+}
+
+func (f *fakeStudio) wordsRequests() []studio.WordsRequest {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.words)
+}
+
+// fakeFetcher reads every page as its address in brackets, except those in fail.
+type fakeFetcher struct {
+	mu   sync.Mutex
+	read []string
+	fail map[string]bool
+}
+
+func (f *fakeFetcher) Fetch(_ context.Context, url string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.read = append(f.read, url)
+	if f.fail[url] {
+		return "", errors.New("503")
+	}
+	return "<" + url + ">", nil
+}
+
+func (f *fakeFetcher) fetched() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.read)
 }
 
 func (f *fakeStudio) sheetRequests() []studio.SheetRequest {
@@ -362,7 +417,9 @@ type env struct {
 	// paint and search are nil in an app without an image service and without a web search.
 	paint  *fakePainter
 	search *fakeSearcher
-	chat   *Chat
+	// fetch reads the pages a search found; there is one wherever there is a search.
+	fetch *fakeFetcher
+	chat  *Chat
 }
 
 // newEnv is an app without an image service and without a web search.
@@ -400,7 +457,8 @@ func newEnvWith(t *testing.T, fn func(context.Context, llmwire.ChatRequest) (*ll
 		cfg.Painter = paint
 	}
 	if search != nil {
-		cfg.Searcher = search
+		e.fetch = &fakeFetcher{}
+		cfg.Searcher, cfg.Fetcher = search, e.fetch
 	}
 	e.chat = New(cfg)
 	t.Cleanup(func() {
@@ -577,8 +635,9 @@ func TestFirstTurn(t *testing.T) {
 	if len(reqs) != 3 {
 		t.Fatalf("model calls %d, want 3", len(reqs))
 	}
-	if reqs[0].ToolChoice != (llmwire.ToolChoice{Mode: llmwire.ToolChoiceFunction, Name: toolWriteSong}) {
-		t.Errorf("a song with nothing written does not hold the model to writing it: %+v", reqs[0].ToolChoice)
+	// To some function, not to write_song by name: a song may also begin with the words of one that exists.
+	if reqs[0].ToolChoice != (llmwire.ToolChoice{Mode: llmwire.ToolChoiceRequired}) {
+		t.Errorf("a song with nothing written does not hold the model to acting: %+v", reqs[0].ToolChoice)
 	}
 	if reqs[1].ToolChoice.Mode != llmwire.ToolChoiceUnset {
 		t.Errorf("later rounds are held to a function: %+v", reqs[1].ToolChoice)
@@ -828,8 +887,8 @@ func TestToolSchemas(t *testing.T) {
 			}
 		}
 	}
-	if len(seen) != 14 {
-		t.Errorf("%d functions checked, want all 14", len(seen))
+	if len(seen) != 15 {
+		t.Errorf("%d functions checked, want all 15", len(seen))
 	}
 	// The function without a required argument is the one that was sent with "required": null.
 	if raw, _ := json.Marshal(object(nil, map[string]any{})); strings.Contains(string(raw), "required") {
