@@ -22,6 +22,14 @@ type Tags struct {
 	// Track is the position on the album, 0 for none.
 	Track int
 	Genre string
+	// Year the recording was made, 0 for none.
+	Year int
+	// BPM is the tempo, 0 for unknown.
+	BPM int
+	// Key is the musical key as the format spells it: the note, "b" or "#", and "m" for minor ("F#m").
+	Key string
+	// Millis is how long the audio is, 0 for unknown.
+	Millis int64
 	// Lyrics is the plain text, lines separated by "\n".
 	Lyrics string
 	// Language of the lyrics as an ISO 639-2 code ("deu", "eng"); empty means "und".
@@ -98,14 +106,27 @@ func build(t Tags) (head, cover []byte, err error) {
 		putFrame(&frames, id, 0, []byte{encodingUTF16}, utf16LE(s, false))
 	}
 	text("TIT2", t.Title)
-	text("TPE1", t.Artist)
-	text("TALB", t.Album)
-	if t.Track > 0 {
-		text("TRCK", strconv.Itoa(t.Track))
+	number := func(id string, n int64) {
+		if n > 0 {
+			text(id, strconv.FormatInt(n, 10))
+		}
 	}
+	text("TPE1", t.Artist)
+	text("TPE2", t.Artist) // the album's artist: without it players split an album into one per song
+	text("TALB", t.Album)
+	number("TRCK", int64(t.Track))
 	text("TCON", t.Genre)
+	if t.Year <= 9999 { // the frame is four digits
+		number("TYER", int64(t.Year))
+	}
+	number("TBPM", int64(t.BPM))
+	text("TKEY", t.Key)
+	number("TLEN", t.Millis)
 
 	lang := []byte(language(t.Language))
+	if string(lang) != "und" {
+		text("TLAN", string(lang))
+	}
 	if lyrics := clean(t.Lyrics); lyrics != "" {
 		putFrame(&frames, "USLT", 0,
 			[]byte{encodingUTF16}, lang,

@@ -300,6 +300,7 @@ Go types:
 | `seconds` | INTEGER | no | `0` |  |
 | `created_at` | INTEGER | no |  |  |
 | `sheet_id` | TEXT | no | `''` |  |
+| `genre` | TEXT | no | `''` |  |
 
 Foreign keys:
 
@@ -538,6 +539,7 @@ erDiagram
         INTEGER seconds
         INTEGER created_at
         TEXT sheet_id
+        TEXT genre
     }
     takes {
         TEXT id PK

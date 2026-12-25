@@ -254,10 +254,14 @@ func (s *Studio) SuggestNames(ctx context.Context, req NamesRequest) ([]string, 
 	return out, err
 }
 
+// genreMax bounds a genre in runes: it is a name, not a description.
+const genreMax = 40
+
 // styleAnswer is a style as the model answers it.
 type styleAnswer struct {
 	Summary  string   `json:"summary"`
 	Caption  string   `json:"caption"`
+	Genre    string   `json:"genre"`
 	BPM      number   `json:"bpm"`
 	Keyscale string   `json:"keyscale"`
 	Beats    number   `json:"beats"`
@@ -295,6 +299,7 @@ func (a styleAnswer) style(lyrics string, avoid []string, last bool) (store.Styl
 	return store.Style{
 		Summary:  summary,
 		Caption:  caption,
+		Genre:    shorten(cleanName(a.Genre), genreMax),
 		BPM:      bpm,
 		Keyscale: cleanKeyscale(a.Keyscale),
 		Beats:    cleanBeats(int(a.Beats)),

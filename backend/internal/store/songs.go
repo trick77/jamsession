@@ -169,12 +169,12 @@ func scanStyle(rows *sql.Rows) (Style, error) {
 	var st Style
 	var created int64
 	err := rows.Scan(&st.ID, &st.SongID, &st.Summary, &st.Caption, &st.BPM, &st.Keyscale, &st.Beats, &st.Seconds,
-		&st.SheetID, &created)
+		&st.SheetID, &st.Genre, &created)
 	st.CreatedAt = fromMillis(created)
 	return st, err
 }
 
-const styleColumns = `id, song_id, summary, caption, bpm, keyscale, beats, seconds, sheet_id, created_at`
+const styleColumns = `id, song_id, summary, caption, bpm, keyscale, beats, seconds, sheet_id, genre, created_at`
 
 // AddStyle stores a new version of how the song sounds; ID and CreatedAt are set here. It does not become the
 // current one: UseStyle does that.
@@ -184,9 +184,9 @@ func (s *Store) AddStyle(ctx context.Context, st Style) (Style, error) {
 		if err := s.touch(ctx, tx, st.SongID); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, `INSERT INTO styles (`+styleColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		_, err := tx.ExecContext(ctx, `INSERT INTO styles (`+styleColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			st.ID, st.SongID, st.Summary, st.Caption, st.BPM, st.Keyscale, st.Beats, st.Seconds, st.SheetID,
-			st.CreatedAt.UnixMilli())
+			st.Genre, st.CreatedAt.UnixMilli())
 		return err
 	})
 	if err != nil {

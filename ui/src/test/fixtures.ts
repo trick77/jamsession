@@ -119,6 +119,7 @@ export function style(over: Partial<Style> = {}): Style {
     songId: "s1",
     summary: "Rather slow, in a minor key.",
     caption: "slow folk ballad, close female vocal",
+    genre: "Folk",
     bpm: 84,
     keyscale: "A minor",
     beats: 4,

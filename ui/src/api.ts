@@ -72,6 +72,8 @@ export type Style = {
   summary: string;
   // For the music model; shown only under "Details".
   caption: string;
+  // For the downloaded file's tag; empty for an older style.
+  genre: string;
   // 0, or empty for keyscale, where the model decides.
   bpm: number;
   keyscale: string;

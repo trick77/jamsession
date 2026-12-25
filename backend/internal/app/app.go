@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -52,6 +53,7 @@ type Store interface {
 	RateTake(ctx context.Context, takeID string, rating int) error
 	Recording(ctx context.Context, id string) (store.Recording, error)
 	Lyrics(ctx context.Context, id string) (store.Lyrics, error)
+	Style(ctx context.Context, id string) (store.Style, error)
 	Cover(ctx context.Context, id string) (store.Cover, error)
 	UseCover(ctx context.Context, songID, coverID string) error
 	CoverFiles(ctx context.Context, songID string) ([]string, error)
@@ -529,6 +531,14 @@ func (a *App) download(w http.ResponseWriter, r *http.Request) {
 		failed(w, r, err, "could not read the recording")
 		return
 	}
+	// The sound this take was recorded in, not the song's current one.
+	style, err := a.Store.Style(ctx, rec.StyleID)
+	if err != nil {
+		failed(w, r, err, "could not read the style")
+		return
+	}
+	t.Genre, t.Year, t.Millis = genreOf(style), take.CreatedAt.Year(), int64(math.Round(take.Seconds*1000))
+	t.BPM, t.Key = tempoAndKey(take.Plan, style)
 	// The words this take sings, not the song's current ones. An instrumental has none.
 	if rec.LyricsID != "" {
 		lyrics, err := a.Store.Lyrics(ctx, rec.LyricsID)
