@@ -51,6 +51,15 @@ type Store interface {
 	RateTake(ctx context.Context, takeID string, rating int) error
 	Recording(ctx context.Context, id string) (store.Recording, error)
 	Lyrics(ctx context.Context, id string) (store.Lyrics, error)
+	Cover(ctx context.Context, id string) (store.Cover, error)
+	UseCover(ctx context.Context, songID, coverID string) error
+	CoverFiles(ctx context.Context, songID string) ([]string, error)
+	Artists(ctx context.Context) ([]store.Artist, error)
+	Artist(ctx context.Context, id string) (store.Artist, error)
+	ArtistPage(ctx context.Context, id string) (store.ArtistPage, error)
+	Sheet(ctx context.Context, id string) (store.Sheet, error)
+	SavedSheets(ctx context.Context) ([]store.Sheet, error)
+	SaveSheet(ctx context.Context, id string, saved bool) error
 }
 
 // Events is the change notifier and the way to listen to one song; *events.Hub has it.
@@ -69,8 +78,12 @@ type App struct {
 	Store    Store
 	Talker   api.Talker
 	Recorder api.Recorder
-	Events   Events
-	// DataDir is the directory the takes' stored audio names are relative to.
+	// Painter makes the covers; nil where no image service is set up: there is then nothing to stop.
+	Painter api.Painter
+	// Artists rewrites profiles; nil where no writing model is set up: a change is then refused.
+	Artists api.Artists
+	Events  Events
+	// DataDir is the directory the stored file names (audio, covers) are relative to.
 	DataDir string
 	// Tag writes the tag of a downloaded take.
 	Tag Tagger
@@ -93,6 +106,12 @@ func (a *App) Handler(static http.Handler) http.Handler {
 	mux.HandleFunc("POST /api/takes/{id}/rating", a.rate)
 	mux.HandleFunc("GET /api/takes/{id}/audio", a.audio)
 	mux.HandleFunc("GET /api/takes/{id}/download", a.download)
+	mux.HandleFunc("GET /api/covers/{id}/image", a.coverImage)
+	mux.HandleFunc("GET /api/artists", a.artists)
+	mux.HandleFunc("GET /api/artists/{id}", a.artistPage)
+	mux.HandleFunc("POST /api/artists/{id}/change", a.changeArtist)
+	mux.HandleFunc("GET /api/sheets", a.sheets)
+	mux.HandleFunc("POST /api/sheets/{id}/save", a.saveSheet)
 	mux.HandleFunc("GET /api/status", a.status)
 	// An unknown API path, or a known one with another method, is JSON too, never the UI's shell.
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
@@ -180,12 +199,25 @@ func (a *App) deleteSong(w http.ResponseWriter, r *http.Request) {
 		httpx.ServerError(w, r, err, "could not stop the song's recordings")
 		return
 	}
+	// A picture still being made would be paid for and written for a song that is gone.
+	if a.Painter != nil {
+		if err := a.Painter.Cancel(ctx, song.ID); err != nil {
+			httpx.ServerError(w, r, err, "could not stop the song's covers")
+			return
+		}
+	}
 	// Listed before the rows go: afterwards nothing names the files.
 	files, err := a.Store.AudioFiles(ctx, song.ID)
 	if err != nil {
 		httpx.ServerError(w, r, err, "could not delete the song")
 		return
 	}
+	pictures, err := a.Store.CoverFiles(ctx, song.ID)
+	if err != nil {
+		httpx.ServerError(w, r, err, "could not delete the song")
+		return
+	}
+	files = append(files, pictures...)
 	// A take fetched in this very moment has its file but not yet its name in the row: every take's file is
 	// removed by the name the queue gives it, stored or not.
 	th, err := a.Store.Thread(ctx, song.ID)
@@ -200,18 +232,27 @@ func (a *App) deleteSong(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	// The same for a cover, whose row does not say which kind of picture was written: every name it could have.
+	for _, c := range th.Covers {
+		for _, ext := range coverExts {
+			if name := api.CoverName(c.ID, ext); !slices.Contains(files, name) {
+				files = append(files, name)
+			}
+		}
+	}
 	if err := a.Store.DeleteSong(ctx, song.ID); err != nil {
 		failed(w, r, err, "could not delete the song")
 		return
 	}
-	a.removeAudio(ctx, files)
+	a.removeFiles(ctx, files)
 	// A page still open on the song reads again and finds it gone.
 	a.Events.Changed(song.ID)
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// removeAudio deletes takes' files. A file that stays is logged, not an error: the song is gone either way.
-func (a *App) removeAudio(ctx context.Context, files []string) {
+// removeFiles deletes a song's audio and pictures. A file that stays is logged, not an error: the song is gone
+// either way.
+func (a *App) removeFiles(ctx context.Context, files []string) {
 	if len(files) == 0 {
 		return
 	}
@@ -224,7 +265,7 @@ func (a *App) removeAudio(ctx context.Context, files []string) {
 	for _, name := range files {
 		// The root refuses a stored name that points outside the data directory.
 		if err := root.Remove(filepath.FromSlash(name)); err != nil && !errors.Is(err, os.ErrNotExist) {
-			a.Log.WarnContext(ctx, "audio file not removed", "file", name, logging.Err(err))
+			a.Log.WarnContext(ctx, "file not removed", "file", name, logging.Err(err))
 		}
 	}
 }
@@ -262,13 +303,13 @@ func (a *App) use(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	set := 0
-	for _, v := range []string{in.LyricsID, in.StyleID, in.TakeID, in.Title} {
+	for _, v := range []string{in.LyricsID, in.StyleID, in.TakeID, in.CoverID, in.Title} {
 		if v != "" {
 			set++
 		}
 	}
 	if set != 1 || (in.Title != "" && strings.TrimSpace(in.Title) == "") {
-		httpx.WriteError(w, http.StatusBadRequest, "exactly one of lyricsId, styleId, takeId, title is required")
+		httpx.WriteError(w, http.StatusBadRequest, "exactly one of lyricsId, styleId, takeId, coverId, title is required")
 		return
 	}
 	ctx, id := r.Context(), r.PathValue("id")
@@ -280,6 +321,8 @@ func (a *App) use(w http.ResponseWriter, r *http.Request) {
 		err = a.Store.UseStyle(ctx, id, in.StyleID)
 	case in.TakeID != "":
 		err = a.Store.UseTake(ctx, id, in.TakeID)
+	case in.CoverID != "":
+		err = a.Store.UseCover(ctx, id, in.CoverID)
 	default:
 		err = a.Store.SetTitle(ctx, id, in.Title)
 	}
@@ -303,19 +346,33 @@ func (a *App) cancel(w http.ResponseWriter, r *http.Request) {
 	if !httpx.DecodeJSON(w, r, &in, maxBody) {
 		return
 	}
-	if in.What != api.CancelAnswer && in.What != api.CancelRecording {
-		httpx.WriteError(w, http.StatusBadRequest, "what is answer or recording")
+	if in.What != api.CancelAnswer && in.What != api.CancelRecording && in.What != api.CancelCover {
+		httpx.WriteError(w, http.StatusBadRequest, "what is answer, recording or cover")
 		return
 	}
 	song, ok := a.song(w, r)
 	if !ok {
 		return
 	}
-	if in.What == api.CancelAnswer {
+	// A stop once asked for is seen through even if the client leaves.
+	ctx := context.WithoutCancel(r.Context())
+	switch in.What {
+	case api.CancelAnswer:
 		a.Talker.Cancel(song.ID)
-	} else if err := a.Recorder.Cancel(context.WithoutCancel(r.Context()), song.ID); err != nil {
-		httpx.ServerError(w, r, err, "could not stop the song's recordings")
-		return
+	case api.CancelRecording:
+		if err := a.Recorder.Cancel(ctx, song.ID); err != nil {
+			httpx.ServerError(w, r, err, "could not stop the song's recordings")
+			return
+		}
+	default:
+		// Without a painter no cover is being made: nothing to stop is a stop that worked.
+		if a.Painter == nil {
+			break
+		}
+		if err := a.Painter.Cancel(ctx, song.ID); err != nil {
+			httpx.ServerError(w, r, err, "could not stop the song's covers")
+			return
+		}
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -381,6 +438,24 @@ func (a *App) rate(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// open opens a stored file (audio, picture) for reading. Below the data directory and nowhere else: a stored name
+// with ".." or a symlink out of it is refused by the root, whatever put it into the database.
+func (a *App) open(name string) (*os.File, error) {
+	f, err := os.OpenInRoot(a.DataDir, filepath.FromSlash(name))
+	if err != nil {
+		return nil, err
+	}
+	info, err := f.Stat()
+	if err == nil && !info.Mode().IsRegular() {
+		err = errors.New("not a regular file")
+	}
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	return f, nil
+}
+
 // takeAudio opens the audio of the take the route names; false when it answered instead. No audio yet is 404.
 func (a *App) takeAudio(w http.ResponseWriter, r *http.Request) (store.Take, *os.File, bool) {
 	take, err := a.Store.Take(r.Context(), r.PathValue("id"))
@@ -392,18 +467,7 @@ func (a *App) takeAudio(w http.ResponseWriter, r *http.Request) (store.Take, *os
 		httpx.WriteError(w, http.StatusNotFound, "no audio yet")
 		return store.Take{}, nil, false
 	}
-	// Opened below the data directory and nowhere else: a stored name with ".." or a symlink out of it is
-	// refused by the root, whatever put it into the database.
-	f, err := os.OpenInRoot(a.DataDir, filepath.FromSlash(take.Audio))
-	if err == nil {
-		var info os.FileInfo
-		if info, err = f.Stat(); err == nil && !info.Mode().IsRegular() {
-			err = errors.New("not a regular file")
-		}
-		if err != nil {
-			_ = f.Close()
-		}
-	}
+	f, err := a.open(take.Audio)
 	if err != nil {
 		a.Log.WarnContext(r.Context(), "audio file not opened", "take", take.ID, logging.Err(err))
 		httpx.WriteError(w, http.StatusNotFound, "no audio")
@@ -441,7 +505,8 @@ func (a *App) download(w http.ResponseWriter, r *http.Request) {
 		failed(w, r, err, "could not read the song")
 		return
 	}
-	t := tags.Tags{Title: song.Title, Artist: song.Artist}
+	t := tags.Tags{Title: song.Title, Artist: song.Artist, Album: song.Album, Track: song.Track}
+	t.Cover, t.CoverMIME = a.coverPicture(ctx, song)
 	rec, err := a.Store.Recording(ctx, take.RecordingID)
 	if err != nil {
 		failed(w, r, err, "could not read the recording")
@@ -465,7 +530,7 @@ func (a *App) download(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "audio/mpeg")
 	w.Header().Set("Content-Disposition", attachment(fileName(song.Artist, song.Title)))
-	// The tag follows the song's title and artist, which may change.
+	// The tag follows the song's title, artist, album and cover, which may change.
 	w.Header().Set("Cache-Control", "no-store")
 	http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(buf.Bytes()))
 }

@@ -110,6 +110,55 @@ func (f *fakeRecorder) Cancel(_ context.Context, songID string) error {
 
 func (f *fakeRecorder) Status(context.Context) api.Status { return f.status }
 
+type fakePainter struct {
+	mu  sync.Mutex
+	err error
+	log *callLog
+}
+
+func (f *fakePainter) Paint(context.Context, string, api.CoverRequest) (string, error) {
+	return "", errors.New("not used by the HTTP layer")
+}
+
+func (f *fakePainter) Cancel(_ context.Context, songID string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.log.add("cover " + songID)
+	return f.err
+}
+
+// changed is one Change call.
+type changed struct {
+	artist, text string
+}
+
+// fakeArtists takes changes; what a change does to the profile is the test's to say.
+type fakeArtists struct {
+	mu      sync.Mutex
+	err     error
+	changes []changed
+	// during runs inside Change with its context, as the model's call would.
+	during func(ctx context.Context) error
+}
+
+func (f *fakeArtists) Change(ctx context.Context, artistID, text string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.changes = append(f.changes, changed{artistID, text})
+	if f.during != nil {
+		if err := f.during(ctx); err != nil {
+			return err
+		}
+	}
+	return f.err
+}
+
+func (f *fakeArtists) all() []changed {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.changes)
+}
+
 // countingHub is the real hub that also counts the notifications per song.
 type countingHub struct {
 	*events.Hub
@@ -154,11 +203,15 @@ type rig struct {
 	st     *store.Store
 	talker *fakeTalker
 	rec    *fakeRecorder
-	// cancels is what the talker and the recorder were asked to stop, in order.
+	// painter and artists are the app's; a test takes one away through app.
+	painter *fakePainter
+	artists *fakeArtists
+	// cancels is what the talker, the recorder and the painter were asked to stop, in order.
 	cancels *callLog
 	hub     *countingHub
 	tagger  *fakeTagger
 	dataDir string
+	app     *App
 	h       http.Handler
 }
 
@@ -173,13 +226,14 @@ func newRig(t *testing.T) *rig {
 	t.Cleanup(func() { _ = st.Close() })
 	log := &callLog{}
 	r := &rig{t: t, st: st, talker: &fakeTalker{answering: map[string]bool{}, log: log}, rec: &fakeRecorder{log: log},
+		painter: &fakePainter{log: log}, artists: &fakeArtists{},
 		tagger: &fakeTagger{}, dataDir: dataDir, cancels: log,
 		hub: &countingHub{Hub: events.New(), n: map[string]int{}}}
 	t.Cleanup(r.hub.Close)
 	static := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "shell") })
-	a := &App{Store: st, Talker: r.talker, Recorder: r.rec, Events: r.hub, DataDir: dataDir, Tag: r.tagger.write,
-		Log: slog.New(slog.DiscardHandler)}
-	r.h = a.Handler(static)
+	r.app = &App{Store: st, Talker: r.talker, Recorder: r.rec, Painter: r.painter, Artists: r.artists, Events: r.hub,
+		DataDir: dataDir, Tag: r.tagger.write, Log: slog.New(slog.DiscardHandler)}
+	r.h = r.app.Handler(static)
 	return r
 }
 
@@ -293,6 +347,43 @@ func (r *rig) write(name, content string) {
 	}
 }
 
+// newCover adds a cover to the song; with an extension it is done and its picture is on disk under the name the
+// painter gives it, without one it is still queued.
+func (r *rig) newCover(songID, ext, picture string) store.Cover {
+	r.t.Helper()
+	c, err := r.st.AddCover(r.t.Context(), store.Cover{SongID: songID, Summary: "ein Zug bei Nacht", Prompt: "a night train"})
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	if ext == "" {
+		return c
+	}
+	r.write(api.CoverName(c.ID, ext), picture)
+	return r.setPicture(c, api.CoverName(c.ID, ext))
+}
+
+// setPicture stores name as the cover's file.
+func (r *rig) setPicture(c store.Cover, name string) store.Cover {
+	r.t.Helper()
+	c.Status, c.File, c.Hue = store.CoverDone, name, 200
+	if err := r.st.UpdateCover(r.t.Context(), c); err != nil {
+		r.t.Fatal(err)
+	}
+	c, err := r.st.Cover(r.t.Context(), c.ID)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return c
+}
+
+// gone fails unless no file of that name is below the data directory.
+func (r *rig) gone(name string) {
+	r.t.Helper()
+	if _, err := os.Stat(filepath.Join(r.dataDir, filepath.FromSlash(name))); !errors.Is(err, os.ErrNotExist) {
+		r.t.Fatalf("%s: %v, want gone", name, err)
+	}
+}
+
 func (r *rig) stored(id string) store.Song {
 	r.t.Helper()
 	s, err := r.st.Song(r.t.Context(), id)
@@ -325,11 +416,24 @@ func TestSongs(t *testing.T) {
 func TestStoreDown(t *testing.T) {
 	r := newRig(t)
 	s := r.newSong("A", "T")
+	cover := r.newCover(s.ID, "jpg", "picture")
+	sheet, err := r.st.AddSheet(t.Context(), store.Sheet{SongID: s.ID, Name: "Nachtzug"})
+	if err != nil {
+		t.Fatal(err)
+	}
 	_ = r.st.Close()
 	for _, tc := range []struct {
 		method, path string
 		body         any
 	}{
+		{http.MethodPost, "/api/songs/" + s.ID + "/use", api.Use{CoverID: cover.ID}},
+		{http.MethodPost, "/api/songs/" + s.ID + "/cancel", api.Cancel{What: api.CancelCover}},
+		{http.MethodGet, "/api/covers/" + cover.ID + "/image", nil},
+		{http.MethodGet, "/api/artists", nil},
+		{http.MethodGet, "/api/artists/" + s.ArtistID, nil},
+		{http.MethodPost, "/api/artists/" + s.ArtistID + "/change", api.ArtistChange{Text: "rauer"}},
+		{http.MethodGet, "/api/sheets", nil},
+		{http.MethodPost, "/api/sheets/" + sheet.ID + "/save", api.Save{Saved: true}},
 		{http.MethodGet, "/api/songs", nil},
 		{http.MethodPost, "/api/songs", api.NewSong{Text: "hi"}},
 		{http.MethodGet, "/api/songs/" + s.ID, nil},
@@ -379,6 +483,13 @@ func TestRoutes(t *testing.T) {
 		{http.MethodPost, "/api/takes/" + s.rec.Takes[0].ID + "/audio", http.StatusNotFound},
 		{http.MethodDelete, "/api/takes/" + s.rec.Takes[0].ID + "/download", http.StatusNotFound},
 		{http.MethodPost, "/api/status", http.StatusNotFound},
+		{http.MethodPost, "/api/covers/x/image", http.StatusNotFound},
+		{http.MethodGet, "/api/covers/x", http.StatusNotFound},
+		{http.MethodPost, "/api/artists", http.StatusNotFound},
+		{http.MethodDelete, "/api/artists/" + s.ArtistID, http.StatusNotFound},
+		{http.MethodGet, "/api/artists/" + s.ArtistID + "/change", http.StatusNotFound},
+		{http.MethodPost, "/api/sheets", http.StatusNotFound},
+		{http.MethodGet, "/api/sheets/x/save", http.StatusNotFound},
 	} {
 		w := r.do(tc.method, tc.path, nil)
 		if w.Code != tc.want {
@@ -507,7 +618,8 @@ func TestDeleteSong(t *testing.T) {
 		t.Fatalf("another song's audio: %v", err)
 	}
 	// The answer first: its turn could still queue a recording after the recordings were stopped.
-	if got, want := r.cancels.all(), []string{"answer " + s.ID, "recording " + s.ID}; !slices.Equal(got, want) {
+	// The same for a cover: the turn could still ask for one.
+	if got, want := r.cancels.all(), []string{"answer " + s.ID, "recording " + s.ID, "cover " + s.ID}; !slices.Equal(got, want) {
 		t.Fatalf("cancelled %v, want %v in that order", got, want)
 	}
 	if r.hub.count(s.ID) != 1 {
@@ -584,11 +696,14 @@ func TestUse(t *testing.T) {
 	s := r.newSong("A", "")
 	other := r.newSong("B", "")
 	path := "/api/songs/" + s.ID + "/use"
+	cover, foreign := r.newCover(s.ID, "png", "picture"), r.newCover(other.ID, "png", "picture")
 
 	for name, tc := range map[string]struct {
 		in   api.Use
 		want func(store.Song) bool
 	}{
+		// The page takes its colour from the cover just chosen.
+		"cover":  {api.Use{CoverID: cover.ID}, func(g store.Song) bool { return g.CoverID == cover.ID && g.Hue == cover.Hue }},
 		"lyrics": {api.Use{LyricsID: s.lyrics.ID}, func(g store.Song) bool { return g.LyricsID == s.lyrics.ID }},
 		"style":  {api.Use{StyleID: s.style.ID}, func(g store.Song) bool { return g.StyleID == s.style.ID }},
 		"take":   {api.Use{TakeID: s.rec.Takes[1].ID}, func(g store.Song) bool { return g.TakeID == s.rec.Takes[1].ID }},
@@ -620,6 +735,10 @@ func TestUse(t *testing.T) {
 		"another's lyrics": {path, api.Use{LyricsID: other.lyrics.ID}, http.StatusNotFound},
 		"another's style":  {path, api.Use{StyleID: other.style.ID}, http.StatusNotFound},
 		"another's take":   {path, api.Use{TakeID: other.rec.Takes[0].ID}, http.StatusNotFound},
+		"cover and title":  {path, api.Use{CoverID: cover.ID, Title: "x"}, http.StatusBadRequest},
+		"cover and take":   {path, api.Use{CoverID: cover.ID, TakeID: s.rec.Takes[0].ID}, http.StatusBadRequest},
+		"unknown cover":    {path, api.Use{CoverID: "nope"}, http.StatusNotFound},
+		"another's cover":  {path, api.Use{CoverID: foreign.ID}, http.StatusNotFound},
 		"unknown song":     {"/api/songs/nope/use", api.Use{Title: "x"}, http.StatusNotFound},
 	} {
 		if w := r.do(http.MethodPost, tc.path, tc.in); w.Code != tc.want {
@@ -673,6 +792,43 @@ func TestCancel(t *testing.T) {
 	r.want(r.do(http.MethodPost, path, api.Cancel{What: api.CancelRecording}), http.StatusInternalServerError)
 	// The recorder's trouble is not the answer's.
 	r.want(r.do(http.MethodPost, path, api.Cancel{What: api.CancelAnswer}), http.StatusNoContent)
+}
+
+func TestCancel_Cover(t *testing.T) {
+	r := newRig(t)
+	s := r.newSong("A", "T")
+	path := "/api/songs/" + s.ID + "/cancel"
+
+	w := r.do(http.MethodPost, path, api.Cancel{What: api.CancelCover})
+	if w.Code != http.StatusNoContent || w.Body.Len() != 0 {
+		t.Fatalf("status %d body %q, want a bare 204", w.Code, w.Body.String())
+	}
+	settled := []string{"cover " + s.ID}
+	if got := r.cancels.all(); !slices.Equal(got, settled) {
+		t.Fatalf("cancelled %v, want %v: the answer and the recordings go on", got, settled)
+	}
+	r.want(r.do(http.MethodPost, "/api/songs/nope/cancel", api.Cancel{What: api.CancelCover}), http.StatusNotFound)
+	if got := r.cancels.all(); !slices.Equal(got, settled) {
+		t.Fatalf("an unknown song cancelled something: %v, want %v", got, settled)
+	}
+
+	r.painter.err = errors.New("database is locked")
+	w = r.do(http.MethodPost, path, api.Cancel{What: api.CancelCover})
+	r.want(w, http.StatusInternalServerError)
+	if strings.Contains(w.Body.String(), "locked") {
+		t.Errorf("body leaks the cause: %s", w.Body.String())
+	}
+	// The painter's trouble is not the recordings'.
+	r.want(r.do(http.MethodPost, path, api.Cancel{What: api.CancelRecording}), http.StatusNoContent)
+
+	// Without a painter no cover is being made: the stop has nothing to do and says so by succeeding, for a song
+	// that is there.
+	r.app.Painter = nil
+	w = r.do(http.MethodPost, path, api.Cancel{What: api.CancelCover})
+	if w.Code != http.StatusNoContent || w.Body.Len() != 0 {
+		t.Fatalf("without a painter: status %d body %q, want a bare 204", w.Code, w.Body.String())
+	}
+	r.want(r.do(http.MethodPost, "/api/songs/nope/cancel", api.Cancel{What: api.CancelCover}), http.StatusNotFound)
 }
 
 // stream opens a song's event stream and returns its lines, and what ends it from the client's side.
