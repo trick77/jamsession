@@ -58,6 +58,19 @@ func away(err error) bool {
 	return se.Code == http.StatusServiceUnavailable
 }
 
+// answerError is an answer that came whole, with a good status, and is not what was asked for: asking again
+// brings the same.
+type answerError struct{ err error }
+
+func (e *answerError) Error() string { return e.err.Error() }
+func (e *answerError) Unwrap() error { return e.err }
+
+// undecodable reports whether err is an answer the worker gave and nobody can read.
+func undecodable(err error) bool {
+	var ae *answerError
+	return errors.As(err, &ae)
+}
+
 // Client calls the worker over HTTP.
 type Client struct {
 	base string
@@ -115,7 +128,14 @@ func (c *Client) json(ctx context.Context, method, path string, body, dst any) e
 	}
 	defer func() { _ = res.Body.Close() }()
 	if err := json.NewDecoder(io.LimitReader(res.Body, maxJSON)).Decode(dst); err != nil {
-		return fmt.Errorf("worker: %s %s: %w", method, path, err)
+		werr := fmt.Errorf("worker: %s %s: %w", method, path, err)
+		var syntax *json.SyntaxError
+		var typ *json.UnmarshalTypeError
+		// An empty body is an answer too. A body that broke off is not: the connection went, which may pass.
+		if errors.As(err, &syntax) || errors.As(err, &typ) || errors.Is(err, io.EOF) {
+			return &answerError{werr}
+		}
+		return werr
 	}
 	return nil
 }
@@ -132,6 +152,20 @@ func (c *Client) Record(ctx context.Context, req workerapi.RecordRequest) ([]wor
 	var res workerapi.RecordResponse
 	err := c.json(ctx, http.MethodPost, workerapi.PathTakes, req, &res)
 	return res.Takes, err
+}
+
+// Retake starts takes that keep the beginning of the take of that id, and returns them in order.
+func (c *Client) Retake(ctx context.Context, id string, req workerapi.RetakeRequest) ([]workerapi.Take, error) {
+	var res workerapi.RecordResponse
+	err := c.json(ctx, http.MethodPost, workerapi.RetakePath(url.PathEscape(id)), req, &res)
+	return res.Takes, err
+}
+
+// Lines listens for where the lines of a text are sung in a take. The answer takes as long as the listening.
+func (c *Client) Lines(ctx context.Context, id string, req workerapi.AlignRequest) (workerapi.Alignment, error) {
+	var al workerapi.Alignment
+	err := c.json(ctx, http.MethodPost, workerapi.LinesPath(url.PathEscape(id)), req, &al)
+	return al, err
 }
 
 // Take asks how far a take is.

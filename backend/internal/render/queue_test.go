@@ -65,6 +65,32 @@ type fakeWorker struct {
 	onAudio    func(id string, call int)
 	stops      []string
 	next       int
+
+	// retakes are the Retake calls; retakeErrs are answered to the next ones, one each.
+	retakes    []retakeCall
+	retakeErrs []error
+	// heard are the Lines calls. Each tells linesEntered its take and then waits for one of linesReplies, or for
+	// its caller to give up. listening counts the calls in flight, mostListening their peak.
+	heard         []linesCall
+	linesEntered  chan string
+	linesReplies  chan linesReply
+	listening     int
+	mostListening int
+}
+
+type retakeCall struct {
+	ref string
+	req workerapi.RetakeRequest
+}
+
+type linesCall struct {
+	ref string
+	req workerapi.AlignRequest
+}
+
+type linesReply struct {
+	al  workerapi.Alignment
+	err error
 }
 
 func newFakeWorker() *fakeWorker {
@@ -79,7 +105,93 @@ func newFakeWorker() *fakeWorker {
 		audio:      map[string][]byte{},
 		audioErrs:  map[string][]error{},
 		audioCalls: map[string]int{},
+
+		linesEntered: make(chan string, 16),
+		linesReplies: make(chan linesReply, 16),
 	}
+}
+
+func (w *fakeWorker) Retake(_ context.Context, id string, req workerapi.RetakeRequest) ([]workerapi.Take, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.retakes = append(w.retakes, retakeCall{id, req})
+	if len(w.retakeErrs) > 0 {
+		err := w.retakeErrs[0]
+		w.retakeErrs = w.retakeErrs[1:]
+		return nil, err
+	}
+	if _, ok := w.takes[id]; !ok {
+		return nil, &StatusError{Code: 404, Message: "no such take"}
+	}
+	return w.begin("retake "+id+" "+req.Key, req.Count), nil
+}
+
+func (w *fakeWorker) Lines(ctx context.Context, id string, req workerapi.AlignRequest) (workerapi.Alignment, error) {
+	w.mu.Lock()
+	w.heard = append(w.heard, linesCall{id, req})
+	w.listening++
+	w.mostListening = max(w.mostListening, w.listening)
+	w.mu.Unlock()
+	defer func() {
+		w.mu.Lock()
+		w.listening--
+		w.mu.Unlock()
+	}()
+	w.linesEntered <- id
+	select {
+	case r := <-w.linesReplies:
+		return r.al, r.err
+	case <-ctx.Done():
+		return workerapi.Alignment{}, ctx.Err()
+	}
+}
+
+// begin starts count takes under that key, or answers what the key started before. Called with mu held.
+func (w *fakeWorker) begin(key string, count int) []workerapi.Take {
+	if out, seen := w.byKey[key]; seen && key != "" {
+		return out
+	}
+	var out []workerapi.Take
+	for range count - w.short {
+		w.next++
+		t := workerapi.Take{ID: fmt.Sprintf("w%d", w.next), Status: workerapi.StatusQueued, Seed: int64(1000 + w.next)}
+		w.takes[t.ID] = t
+		out = append(out, t)
+	}
+	w.byKey[key] = out
+	return out
+}
+
+// retake is the i-th Retake call.
+func (w *fakeWorker) retake(i int) retakeCall {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.retakes[i]
+}
+
+func (w *fakeWorker) retakeCalls() int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return len(w.retakes)
+}
+
+// listened are the Lines calls so far.
+func (w *fakeWorker) listened() []linesCall {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return slices.Clone(w.heard)
+}
+
+func (w *fakeWorker) setInfo(change func(*workerapi.Info)) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	change(&w.info)
+}
+
+func (w *fakeWorker) infoCount() int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.infoCalls
 }
 
 func (w *fakeWorker) Info(context.Context) (workerapi.Info, error) {
@@ -116,17 +228,7 @@ func (w *fakeWorker) start(ctx context.Context, req workerapi.RecordRequest) (ou
 		w.recordErrs = w.recordErrs[1:]
 		return nil, false, err
 	}
-	out, seen := w.byKey[req.Key]
-	if !seen || req.Key == "" {
-		out = nil
-		for range req.Count - w.short {
-			w.next++
-			t := workerapi.Take{ID: fmt.Sprintf("w%d", w.next), Status: workerapi.StatusQueued, Seed: int64(1000 + w.next)}
-			w.takes[t.ID] = t
-			out = append(out, t)
-		}
-		w.byKey[req.Key] = out
-	}
+	out = w.begin(req.Key, req.Count)
 	switch {
 	case w.cut > 0:
 		w.cut--
@@ -282,15 +384,21 @@ func (w *fakeWorker) stopped() []string {
 type counter struct {
 	mu sync.Mutex
 	n  map[string]int
+	// hook is called with every notification, after it was counted.
+	hook func(songID string)
 }
 
 func (c *counter) Changed(songID string) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	if c.n == nil {
 		c.n = map[string]int{}
 	}
 	c.n[songID]++
+	hook := c.hook
+	c.mu.Unlock()
+	if hook != nil {
+		hook(songID)
+	}
 }
 
 func (c *counter) count(songID string) int {

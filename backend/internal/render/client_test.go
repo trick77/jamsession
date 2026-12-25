@@ -47,6 +47,34 @@ func newWorker(t *testing.T) (*Client, *workerapi.RecordRequest) {
 	mux.HandleFunc("GET /v1/takes/w1/audio.mp3", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte("mp3 bytes"))
 	})
+	mux.HandleFunc("POST /v1/takes/w1/retake", func(w http.ResponseWriter, r *http.Request) {
+		var req workerapi.RetakeRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Errorf("request body: %v", err)
+		}
+		// The seed comes back, so the test sees what arrived.
+		reply(w, workerapi.RecordResponse{Takes: []workerapi.Take{{ID: "w2", Status: workerapi.StatusQueued,
+			Seed: req.Seed, Seconds: req.Seconds, Stage: req.Key, Fraction: float64(req.Count)}}})
+	})
+	mux.HandleFunc("POST /v1/takes/w1/lines", func(w http.ResponseWriter, r *http.Request) {
+		var req workerapi.AlignRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Errorf("request body: %v", err)
+		}
+		reply(w, workerapi.Alignment{Fidelity: 0.5, Extra: 0.25, Lines: []workerapi.Line{
+			{Index: 1, Text: req.Lyrics, Section: req.Language, State: workerapi.LineSure, Start: 1, End: 2}}})
+	})
+	mux.HandleFunc("POST /v1/takes/gone/lines", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNotImplemented)
+		reply(w, workerapi.Error{Error: "no aligner installed"})
+	})
+	mux.HandleFunc("POST /v1/takes/odd/lines", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "<html>not json</html>")
+	})
+	mux.HandleFunc("POST /v1/takes/empty/lines", func(http.ResponseWriter, *http.Request) {})
+	mux.HandleFunc("POST /v1/takes/cut/lines", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"fidelity": 0.5, "lines": [{"index": 1,`)
+	})
 	mux.HandleFunc("GET /v1/takes/gone", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
 		reply(w, workerapi.Error{Error: "no such take"})
@@ -99,6 +127,45 @@ func TestClient(t *testing.T) {
 	var buf bytes.Buffer
 	if err := c.Audio(ctx, "w1", &buf); err != nil || buf.String() != "mp3 bytes" {
 		t.Fatalf("Audio: %q, %v", buf.String(), err)
+	}
+}
+
+func TestClient_RetakeAndLines(t *testing.T) {
+	c, _ := newWorker(t)
+	ctx := waittest.Context(t)
+
+	takes, err := c.Retake(ctx, "w1", workerapi.RetakeRequest{Seconds: 42.5, Seed: 7, Count: 1, Key: "r1/t1"})
+	want := workerapi.Take{ID: "w2", Status: workerapi.StatusQueued, Seed: 7, Seconds: 42.5, Stage: "r1/t1", Fraction: 1}
+	if err != nil || len(takes) != 1 || takes[0] != want {
+		t.Fatalf("Retake: %+v, %v; want %+v", takes, err, want)
+	}
+
+	al, err := c.Lines(ctx, "w1", workerapi.AlignRequest{Lyrics: "[verse]\nla", Language: "de"})
+	line := workerapi.Line{Index: 1, Text: "[verse]\nla", Section: "de", State: workerapi.LineSure, Start: 1, End: 2}
+	if err != nil || al.Fidelity != 0.5 || al.Extra != 0.25 || len(al.Lines) != 1 || al.Lines[0] != line {
+		t.Fatalf("Lines: %+v, %v", al, err)
+	}
+
+	// Which failures of a listening pass, and which never do.
+	for id, want := range map[string]bool{"gone": true, "odd": true, "empty": true, "cut": false} {
+		_, err := c.Lines(ctx, id, workerapi.AlignRequest{Lyrics: "la"})
+		if err == nil {
+			t.Fatalf("Lines of %q succeeded", id)
+		}
+		if got := unheard(err); got != want {
+			t.Errorf("unheard(%v) = %v, want %v", err, got, want)
+		}
+	}
+	for err, want := range map[error]bool{
+		&StatusError{Code: 503}:                  false,
+		&StatusError{Code: 429}:                  false,
+		&StatusError{Code: 500}:                  true,
+		&StatusError{Code: 502}:                  true,
+		errors.New("dial tcp: no route to host"): false,
+	} {
+		if got := unheard(err); got != want {
+			t.Errorf("unheard(%v) = %v, want %v", err, got, want)
+		}
 	}
 }
 
