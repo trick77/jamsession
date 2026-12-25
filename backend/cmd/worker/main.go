@@ -9,6 +9,8 @@
 //	WORKER_NAME         name reported to the app (the host name)
 //	WORKER_TMP          where encoded MP3s are kept (below the system's temp directory)
 //	WORKER_RENDER_LOCK  lock file shared with the Mac's other GPU tools ("~/models/.render.lock")
+//	WORKER_ALIGN_DIR    the aligner's project directory, which finds the sung lines of a take (none: no aligner)
+//	WORKER_UV           the uv binary that runs the aligner, a name on PATH or a path ("uv")
 //	WORKER_LOG_LEVEL    debug, info, warn or error ("info")
 package main
 
@@ -59,6 +61,8 @@ func serve() error {
 	name := e.String("WORKER_NAME", host)
 	tmp := expand(e.String("WORKER_TMP", filepath.Join(os.TempDir(), "worker-takes")))
 	lock := expand(e.String("WORKER_RENDER_LOCK", "~/models/.render.lock"))
+	alignDir := expand(e.String("WORKER_ALIGN_DIR", ""))
+	uv := expand(e.String("WORKER_UV", "uv"))
 	level := e.String("WORKER_LOG_LEVEL", "info")
 	if err := e.Err(); err != nil {
 		return err
@@ -77,9 +81,23 @@ func serve() error {
 	defer stop()
 	keepAwake(ctx, log)
 
+	// Unlike ffmpeg no reason to stay down: a worker without the aligner still records, and says so in /v1/info.
+	var align worker.AlignFunc
+	if alignDir != "" {
+		if alignDir, err = filepath.Abs(alignDir); err != nil {
+			return err
+		}
+		if bin, err := exec.LookPath(uv); err != nil {
+			log.Error("uv not found: no aligner (set WORKER_UV to its path)", "uv", uv, "path", os.Getenv("PATH"))
+		} else {
+			uv = bin
+			align = worker.Aligner(bin, alignDir)
+		}
+	}
+
 	srv, err := worker.New(worker.Config{
 		Name: name, Version: version.String(), MusicURL: musicURL.String(), TmpDir: tmp, LockPath: lock,
-		Encode: worker.FFmpeg(ffmpeg), Log: log,
+		Encode: worker.FFmpeg(ffmpeg), AlignDir: alignDir, Align: align, Log: log,
 	})
 	if err != nil {
 		return err
@@ -94,7 +112,7 @@ func serve() error {
 		httpx.CrossOrigin,
 	))
 	log.Info("listening", "addr", listen, "name", name, "version", version.String(), "music", musicURL.String(),
-		"tmp", tmp, "render_lock", lock, "ffmpeg", ffmpeg)
+		"tmp", tmp, "render_lock", lock, "ffmpeg", ffmpeg, "align_dir", alignDir, "uv", uv, "aligner", align != nil)
 	err = httpx.Serve(ctx, hs, 10*time.Second)
 	if errors.Is(err, context.DeadlineExceeded) {
 		return nil // past the drain: open connections cut, the process still exits as asked

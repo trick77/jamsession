@@ -32,7 +32,12 @@ type Config struct {
 	LockPath string
 	// Encode turns the service's FLAC into the MP3 the app fetches.
 	Encode EncodeFunc
-	// Poll is how often the watcher asks the service about the takes the lock is held for; 0 means 2 s.
+	// AlignDir is the aligner's project directory and Align runs it; without either, or while the directory is
+	// not there, the worker cannot listen for lines and says so in /v1/info.
+	AlignDir string
+	Align    AlignFunc
+	// Poll is how often the worker asks the service about the takes the lock is held for and about a separation
+	// it waits for; 0 means 2 s.
 	Poll time.Duration
 	Log  *slog.Logger
 }
@@ -58,6 +63,9 @@ type Server struct {
 	watching bool
 	answers  map[string]*answer // record requests by their key, under way or answered
 	answered []string           // the keys of the answered ones, oldest first
+
+	// aligning holds a value while a lines request is at work: the next one waits for the slot.
+	aligning chan struct{}
 }
 
 // takeID is the service's id format. Checked on every route: an id also names a file in TmpDir.
@@ -86,7 +94,8 @@ func New(cfg Config) (*Server, error) {
 	}
 	entries, _ := os.ReadDir(cfg.TmpDir)
 	for _, e := range entries {
-		if n := e.Name(); strings.HasSuffix(n, partSuffix) || strings.HasSuffix(n, flacSuffix) {
+		if n := e.Name(); strings.HasSuffix(n, partSuffix) || strings.HasSuffix(n, flacSuffix) ||
+			strings.HasSuffix(n, lyricsSuffix) {
 			_ = os.Remove(filepath.Join(cfg.TmpDir, n))
 		}
 	}
@@ -94,7 +103,7 @@ func New(cfg Config) (*Server, error) {
 	s := &Server{
 		cfg: cfg, log: cfg.Log, music: newMusic(cfg.MusicURL), ctx: ctx, cancel: cancel,
 		takes: map[string]*take{}, encodes: map[string]*encodeCall{}, pending: map[string]struct{}{},
-		answers: map[string]*answer{},
+		answers: map[string]*answer{}, aligning: make(chan struct{}, 1),
 	}
 	s.prune()
 	return s, nil
@@ -122,6 +131,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET "+workerapi.PathTakes+"/{id}", s.oneTake(s.show))
 	mux.HandleFunc("POST "+workerapi.PathTakes+"/{id}/stop", s.oneTake(s.stop))
 	mux.HandleFunc("GET "+workerapi.PathTakes+"/{id}/audio.mp3", s.oneTake(s.audio))
+	mux.HandleFunc("POST "+workerapi.PathTakes+"/{id}/retake", s.oneTake(s.retake))
+	mux.HandleFunc("POST "+workerapi.PathTakes+"/{id}/lines", s.oneTake(s.lines))
 	return mux
 }
 
@@ -140,7 +151,7 @@ func (s *Server) oneTake(h func(http.ResponseWriter, *http.Request, string)) htt
 func (s *Server) info(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
-	out := workerapi.Info{Name: s.cfg.Name, Version: s.cfg.Version}
+	out := workerapi.Info{Name: s.cfg.Name, Version: s.cfg.Version, Lines: s.canAlign()}
 	// The worker itself answers either way: a service that is down is a state to report, not an error.
 	if in, err := s.music.info(ctx); err == nil {
 		out.Ready = in.Readiness == "ready"

@@ -35,6 +35,16 @@ type fakeSong struct {
 	events   []map[string]any
 	progress map[string]any
 	flac     []byte // nil: no audio yet, the export answers 400
+	stems    *fakeStems
+}
+
+// fakeStems is a song's separation. Without one the service has no separation model, as a fresh install.
+type fakeStems struct {
+	status string // "": none
+	vocals []byte // the vocal track of a complete separation
+	// A started separation ends on the after-th look at it: complete, or failed when fails is set.
+	after, looks int
+	fails        bool
 }
 
 // fakeMusic is the music service as far as the worker uses it.
@@ -58,6 +68,15 @@ type fakeMusic struct {
 	// createGate, when set, holds every create until it closes; createEntered gets a value per create that waits.
 	createGate    chan struct{}
 	createEntered chan struct{}
+	// retakes are the bodies of the retake calls, each with the song it named under "of".
+	retakes     []map[string]any
+	retakeReply func(n int) (int, any) // nil, or a status of 0 for the n-th call: start the next of nextIDs
+}
+
+func (f *fakeMusic) retaken() []map[string]any {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]map[string]any(nil), f.retakes...)
 }
 
 // gateCreate makes the service answer a create only once the returned function is called. The test's end calls it
@@ -233,6 +252,75 @@ func (f *fakeMusic) session(w http.ResponseWriter, r *http.Request, id, rest str
 			reply(w, 400, map[string]any{"error": "no audio yet"})
 			return
 		}
+		w.Header().Set("Content-Type", "audio/flac")
+		_, _ = w.Write(data)
+	case "retake":
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		body["of"] = id
+		f.retakes = append(f.retakes, body)
+		if f.retakeReply != nil {
+			if status, v := f.retakeReply(len(f.retakes)); status != 0 {
+				f.mu.Unlock()
+				reply(w, status, v)
+				return
+			}
+		}
+		made := f.nextIDs[0]
+		f.nextIDs = f.nextIDs[1:]
+		seed := int64(body["seed"].(float64))
+		f.songs[made] = &fakeSong{status: "queued", seed: seed}
+		f.mu.Unlock()
+		// The new song's object, as a control answers: its batch is itself.
+		reply(w, 200, map[string]any{
+			"id": made, "status": "queued", "options": map[string]any{"seed": seed}, "batch": []string{made},
+		})
+	case "stems":
+		st := s.stems
+		if st == nil {
+			f.mu.Unlock()
+			if r.Method == http.MethodPost {
+				reply(w, 400, map[string]any{"error": "Choose an installed audio.cpp separation model in MODELS/audio.cpp"})
+				return
+			}
+			reply(w, 200, map[string]any{"status": "none", "models": map[string]any{}, "engine": false})
+			return
+		}
+		switch {
+		case r.Method == http.MethodPost:
+			st.status, st.looks = "running", 0
+		case st.status == "running":
+			if st.looks++; st.looks >= st.after {
+				st.status = "complete"
+				if st.fails {
+					st.status = "failed"
+				}
+			}
+		}
+		out := map[string]any{
+			"status": st.status,
+			"models": map[string]any{"htdemucs": map[string]any{"family": "htdemucs", "available": true}},
+		}
+		if st.status == "" {
+			out["status"] = "none"
+		}
+		if st.status == "complete" {
+			out["stems"] = []map[string]any{
+				{"name": "drums", "export": "/api/sessions/" + id + "/stems/drums/audio"},
+				{"name": "vocals", "export": "/api/sessions/" + id + "/stems/vocals/audio"},
+			}
+		}
+		f.mu.Unlock()
+		reply(w, 200, out)
+	case "stems/vocals/audio.flac":
+		st := s.stems
+		if st == nil || st.status != "complete" {
+			f.mu.Unlock()
+			reply(w, 400, map[string]any{"error": "No stem vocals. Separate the song first"})
+			return
+		}
+		data := st.vocals
+		f.mu.Unlock()
 		w.Header().Set("Content-Type", "audio/flac")
 		_, _ = w.Write(data)
 	default:

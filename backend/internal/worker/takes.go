@@ -77,10 +77,16 @@ func (s *Server) record(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusBadRequest, "seconds, bpm, beats and seed must not be negative")
 		return
 	}
-	a, first := s.claim(req.Key)
+	s.once(w, r, req.Key, func() (workerapi.RecordResponse, error) { return s.start(r.Context(), req) })
+}
+
+// once answers a request that starts takes: with what start returns, or, for a key seen before, with what the first
+// request of that key got.
+func (s *Server) once(w http.ResponseWriter, r *http.Request, key string, start func() (workerapi.RecordResponse, error)) {
+	a, first := s.claim(key)
 	if first {
-		a.out, a.err = s.start(r.Context(), req)
-		s.answer(req.Key, a)
+		a.out, a.err = start()
+		s.answer(key, a)
 	} else {
 		s.log.Debug(msgWaits)
 		select {
@@ -164,20 +170,29 @@ func (s *Server) answer(key string, a *answer) {
 	}
 }
 
-// start takes the render lock and has the service start the takes of req.
-func (s *Server) start(ctx context.Context, req workerapi.RecordRequest) (workerapi.RecordResponse, error) {
+// holdFor takes the render lock for a request that starts takes and returns the context its calls to the service
+// run on. Not the request's cancellation: once the service has the request its takes render, whether the app still
+// listens or not. Giving up half-way would free the lock under them and lose their ids. Only the worker's own end
+// stops the calls. The caller settles the hold and calls done.
+func (s *Server) holdFor(ctx context.Context) (_ context.Context, done func(), _ error) {
 	if err := s.hold(); err != nil {
 		if errors.Is(err, errLocked) {
-			return workerapi.RecordResponse{}, err
+			return nil, nil, err
 		}
-		return workerapi.RecordResponse{}, &holdError{err: err}
+		return nil, nil, &holdError{err: err}
 	}
-	// Not the request's cancellation: once the service has the request its takes render, whether the app still
-	// listens or not. Giving up half-way would free the lock under them and lose their ids. Only the worker's own
-	// end stops the call.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), createTimeout)
-	defer cancel()
-	defer context.AfterFunc(s.ctx, cancel)()
+	stop := context.AfterFunc(s.ctx, cancel)
+	return ctx, func() { stop(); cancel() }, nil
+}
+
+// start takes the render lock and has the service start the takes of req.
+func (s *Server) start(ctx context.Context, req workerapi.RecordRequest) (workerapi.RecordResponse, error) {
+	ctx, done, err := s.holdFor(ctx)
+	if err != nil {
+		return workerapi.RecordResponse{}, err
+	}
+	defer done()
 
 	in := newSong{
 		Caption: req.Caption, Lyrics: req.Lyrics, Duration: req.Seconds, BPM: req.BPM, Keyscale: req.Keyscale,
