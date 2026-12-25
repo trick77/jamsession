@@ -79,6 +79,8 @@ var tools = []llmwire.Tool{
 			"like": str(`A song, artist or genre the person names as the model for the sound ("Nachtzug nach Chur ` +
 				`von den Gleisarbeitern"); it is looked up first. Not together with sheet.`),
 			"like_is_song": boolean("True when like names one particular song."),
+			"no_recording": boolean(`True only when the person said not to record yet ("noch nicht aufnehmen").`),
+			"no_cover":     boolean(`True only when the person said they want no cover (yet).`),
 		}),
 	},
 	{
@@ -306,6 +308,9 @@ type writeSongArgs struct {
 	Sheet      string `json:"sheet"`
 	Like       string `json:"like"`
 	LikeIsSong bool   `json:"like_is_song"`
+	// What the first draft starts by itself, unless the person said not to.
+	NoRecording bool `json:"no_recording"`
+	NoCover     bool `json:"no_cover"`
 }
 
 type changeArgs struct {
@@ -453,7 +458,9 @@ func (t *turn) writeSong(a writeSongArgs) (string, error) {
 		return strings.Join(told, " "), nil
 	}
 	told = append(told, "Text and style are written and count.")
-	if len(th.Recordings) == 0 {
+	if a.NoRecording {
+		told = append(told, "No recording was started, as asked; the person says when to record.")
+	} else if len(th.Recordings) == 0 {
 		if _, err := t.c.rec.Record(t.ctx, t.songID, lyrics.ID, style.ID, defaultVariants); err != nil {
 			return "", err
 		}
@@ -462,7 +469,9 @@ func (t *turn) writeSong(a writeSongArgs) (string, error) {
 	}
 	// The cover is made alongside, unasked. The song is written and being recorded by now, so a cover that cannot
 	// be started is no reason to call the turn failed: the person can ask for one later.
-	if len(th.Covers) == 0 && t.c.paint != nil && !t.painted {
+	if a.NoCover {
+		told = append(told, "No cover was started, as asked.")
+	} else if len(th.Covers) == 0 && t.c.paint != nil && !t.painted {
 		req, err := t.c.studio.CoverBrief(t.ctx, studio.CoverBriefRequest{
 			SongID: t.songID, Title: title, Artist: th.Song.Artist, Lyrics: d.Lyrics, StyleSummary: d.Style.Summary,
 			ArtistLook: artist.Look, Lettering: true, Exclusions: exclusionTexts(th),
