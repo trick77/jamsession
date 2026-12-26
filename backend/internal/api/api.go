@@ -14,7 +14,9 @@
 //	                                       whose melody new recordings follow. Its name comes in the header
 //	                                       X-File-Name, encoded as in a URL (encodeURIComponent). The tune's card
 //	                                       appears in the thread, the listening happens in the background; 413 for
-//	                                       a file above workerapi.MaxTuneBytes, 415 for one that is not audio
+//	                                       a file above workerapi.MaxTuneBytes, 415 for one that is not audio, 409
+//	                                       for one still arriving when its waiting was cancelled (NewSong.Tune), 400
+//	                                       for one that broke off
 //	POST   /api/songs/{id}/tune/octaves    Octaves → store.Tune; moves the sung line of the song's current tune, for
 //	                                       recordings that start from now on; 409 when the song has none
 //	POST   /api/songs/{id}/cancel          Cancel → 204; stops the answer, the song's recordings, its covers or the
@@ -223,8 +225,13 @@ type Painter interface {
 	Cancel(ctx context.Context, songID string) error
 }
 
-// ErrNotAudio is a dropped file that is no audio, by its type and its name.
-var ErrNotAudio = errors.New("not an audio file")
+// What a Listener turns a dropped file down with.
+var (
+	// ErrNotAudio is a dropped file that is no audio, by its type and its name.
+	ErrNotAudio = errors.New("not an audio file")
+	// ErrDropCancelled is an expected file that arrived after Cancel had ended the waiting for it.
+	ErrDropCancelled = errors.New("the song goes on without the file")
+)
 
 // Listener listens to tunes in the background, one at a time: it has the worker write down the melody of a recording
 // that was dropped on a song.
@@ -233,13 +240,22 @@ type Listener interface {
 	// id. name is the file's name as dropped, mime its type, which may be empty. It reads the file to its end before
 	// it returns; an error of the reader comes back as it is, ErrNotAudio is its own refusal.
 	//
-	// When the listening ends the tune becomes the song's current one if the song has none, and the recordings that
-	// waited for it start; after a listening that failed they start without a tune. A Mac that is away or busy only
-	// makes it last longer. The file is removed however it ends.
+	// When the listening ends the tune becomes the song's current one, also in the place of another: the newest drop
+	// takes over. The recordings that waited for it start; after a listening that failed they start without a tune,
+	// and a note in the thread says why it failed. A Mac that is away or busy only makes it last longer. The file is
+	// removed however it ends.
 	Listen(ctx context.Context, songID, name string, file io.Reader, mime string) (tuneID string, err error)
-	// Cancel stops the listening to the song's tunes and removes their files. The tunes read as failed, and the
-	// recordings that waited for them start without one.
+	// Cancel stops the listening to the song's tunes and removes their files. The tunes read as cancelled, and the
+	// recordings that waited for them start without one. A file that is expected is not waited for any more.
 	Cancel(ctx context.Context, songID string) error
+	// Expect says that a file is about to be dropped on the song (NewSong.Tune): until Listen has taken it, Await
+	// waits for it. An upload that does not begin within a minute is no longer expected.
+	Expect(songID string)
+	// Expected reports whether a file is expected and not taken yet.
+	Expected(songID string) bool
+	// Await returns once no file is expected for the song any more: its tune is stored, so that Record waits for the
+	// listening, or it was refused or never came. At once when none is expected; an error is ctx's own.
+	Await(ctx context.Context, songID string) error
 }
 
 // Artists rewrites an artist's profile from what the user says about it.

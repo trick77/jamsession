@@ -47,7 +47,7 @@ func TestTunes(t *testing.T) {
 		t.Errorf("UseTune while it is listened to: %v, want ErrNotFound", err)
 	}
 
-	// The first to be ready becomes the song's, the next does not take its place.
+	// A tune that is ready becomes the song's, the next one takes its place.
 	heard := Tune{ID: first.ID, Score: score, BPM: 84, Keyscale: "A minor", Beats: 4, Seconds: 201.5}
 	check(t, s.FinishTune(ctx, heard))
 	done := must[Tune](t)(s.Tune(ctx, first.ID))
@@ -62,8 +62,8 @@ func TestTunes(t *testing.T) {
 		t.Errorf("the other song got the tune: %#v", got)
 	}
 	check(t, s.FinishTune(ctx, Tune{ID: second.ID, Score: score}))
-	if got := must[Song](t)(s.Song(ctx, song.ID)); got.TuneID != first.ID {
-		t.Errorf("a later tune took the song over: %#v", got)
+	if got := must[Song](t)(s.Song(ctx, song.ID)); got.TuneID != second.ID {
+		t.Errorf("the later tune did not take over: %#v", got)
 	}
 	for name, err := range map[string]error{
 		"FinishTune twice":      s.FinishTune(ctx, heard),
@@ -81,8 +81,8 @@ func TestTunes(t *testing.T) {
 		}
 	}
 
-	check(t, s.UseTune(ctx, song.ID, second.ID))
-	if got := must[Song](t)(s.Song(ctx, song.ID)); got.TuneID != second.ID {
+	check(t, s.UseTune(ctx, song.ID, first.ID))
+	if got := must[Song](t)(s.Song(ctx, song.ID)); got.TuneID != first.ID {
 		t.Errorf("UseTune: %#v", got)
 	}
 	check(t, s.UseNoTune(ctx, song.ID))
@@ -110,7 +110,7 @@ func TestTunes(t *testing.T) {
 	if again := must[[]Tune](t)(s.CancelTunes(ctx, song.ID)); again == nil || len(again) != 0 {
 		t.Errorf("CancelTunes twice: %#v, want an empty, non-nil list", again)
 	}
-	if got := must[Tune](t)(s.Tune(ctx, third.ID)); got.Status != TuneFailed || got.File != "" || got.Error != "cancelled" {
+	if got := must[Tune](t)(s.Tune(ctx, third.ID)); got.Status != TuneCancelled || got.File != "" || got.Error != "" {
 		t.Errorf("a cancelled tune: %#v", got)
 	}
 	// The listening that notices the cancel late cannot bring the tune back.
@@ -186,7 +186,13 @@ func TestRecordings_Tune(t *testing.T) {
 	if current.TuneID != tune.ID {
 		t.Errorf("recording follows %q, want the current tune %q", current.TuneID, tune.ID)
 	}
+	// The octaves are taken when the recording starts, and stay as they were then.
+	check(t, s.SetTuneOctaves(ctx, song.ID, tune.ID, 1))
 	claim(current.ID)
+	check(t, s.SetTuneOctaves(ctx, song.ID, tune.ID, -1))
+	if got := must[Recording](t)(s.Recording(ctx, current.ID)); got.TuneOctaves != 1 {
+		t.Errorf("octaves of the recording: %d, want the 1 it started with", got.TuneOctaves)
+	}
 
 	// Taken off, recordings go without; a retake keeps to what its take followed.
 	check(t, s.FailTune(ctx, later.ID, "no melody"))
@@ -204,6 +210,9 @@ func TestRecordings_Tune(t *testing.T) {
 		t.Errorf("retake follows %q, want its take's tune %q", re.TuneID, tune.ID)
 	}
 	claim(re.ID)
+	if got := must[Recording](t)(s.Recording(ctx, re.ID)); re.TuneOctaves != 1 || got.TuneOctaves != 1 {
+		t.Errorf("octaves of the retake: %d, then %d, want its take's 1", re.TuneOctaves, got.TuneOctaves)
+	}
 
 	// A listening that fails or is cancelled lets the recording go without the tune.
 	for name, end := range map[string]func(Tune) error{

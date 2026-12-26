@@ -109,6 +109,7 @@ type Store interface {
 	Song(ctx context.Context, id string) (store.Song, error)
 	Lyrics(ctx context.Context, id string) (store.Lyrics, error)
 	Style(ctx context.Context, id string) (store.Style, error)
+	Tune(ctx context.Context, id string) (store.Tune, error)
 	AddItem(ctx context.Context, it store.Item) (store.Item, error)
 	AddRecording(ctx context.Context, songID, lyricsID, styleID string, seeds []int64) (store.Recording, error)
 	AddRetake(ctx context.Context, songID, lyricsID, styleID, sourceTakeID string, keepSeconds float64, seeds []int64) (store.Recording, error)
@@ -206,7 +207,7 @@ type Queue struct {
 	o       Options
 	now     func() time.Time
 
-	// wake holds at most one token: a recording was queued since the loop last looked.
+	// wake holds at most one token: a recording may have become ready to start since the loop last looked.
 	wake chan struct{}
 	// alignWake is the same for the listening: a take was queued for it, or a recording ended that it waited for.
 	alignWake chan struct{}
@@ -323,11 +324,17 @@ func (q *Queue) announce(ctx context.Context, rec store.Recording) (string, erro
 		return "", err
 	}
 	q.n.Changed(songID)
+	q.Wake()
+	return rec.ID, nil
+}
+
+// Wake makes the loop look for a recording that can start: one was queued, or the tune one waited for is no longer
+// listened to.
+func (q *Queue) Wake() {
 	select {
 	case q.wake <- struct{}{}:
 	default:
 	}
-	return rec.ID, nil
 }
 
 // Cancel stops the song's queued and running recordings, and their takes at the worker as far as it answers.
@@ -412,11 +419,11 @@ func (q *Queue) workerStatus(ctx context.Context) api.Status {
 	case err != nil:
 		st.Worker = api.WorkerAway
 	case !info.Ready:
-		st = api.Status{Worker: api.WorkerLoading, Model: info.Model}
+		st = api.Status{Worker: api.WorkerLoading, Model: info.Model, Tunes: info.Tunes}
 	case info.Busy:
-		st = api.Status{Worker: api.WorkerBusy, Model: info.Model}
+		st = api.Status{Worker: api.WorkerBusy, Model: info.Model, Tunes: info.Tunes}
 	default:
-		st = api.Status{Worker: api.WorkerReady, Model: info.Model}
+		st = api.Status{Worker: api.WorkerReady, Model: info.Model, Tunes: info.Tunes}
 	}
 	// A caller that left says nothing about the worker: do not keep "away" for the next one.
 	if ctx.Err() == nil {
@@ -791,6 +798,18 @@ func (q *Queue) request(ctx context.Context, rec store.Recording, count int) (wo
 			return workerapi.RecordRequest{}, err
 		}
 		req.Lyrics, req.Language = lyrics.Body, lyrics.Language
+	}
+	if rec.TuneID != "" {
+		// A claimed recording's tune has been listened to.
+		tune, err := q.st.Tune(ctx, rec.TuneID)
+		if err != nil {
+			return workerapi.RecordRequest{}, err
+		}
+		req.Score, req.Octaves = tune.Score, rec.TuneOctaves
+		if req.Seconds == 0 {
+			// Left open, the music model picks a length of its own, not the tune's.
+			req.Seconds = min(int(math.Ceil(tune.Seconds)), workerapi.MaxTuneSeconds)
+		}
 	}
 	return req, nil
 }

@@ -181,6 +181,7 @@ Go types:
 | `model` | TEXT | no | `''` |  |
 | `led` | TEXT | no | `''` |  |
 | `tune_id` | TEXT | no | `''` |  |
+| `tune_octaves` | INTEGER | no | `0` |  |
 
 Foreign keys:
 
@@ -389,7 +390,7 @@ Indexes:
 
 Checks:
 
-- `CHECK (status IN ('listening', 'ready', 'failed'))`
+- `CHECK (status IN ('listening', 'ready', 'failed', 'cancelled'))`
 - `CHECK (octaves BETWEEN -2 AND 2)`
 
 ## Types not stored as rows
@@ -533,6 +534,7 @@ erDiagram
         TEXT model
         TEXT led
         TEXT tune_id
+        INTEGER tune_octaves
     }
     runs {
         TEXT id PK

@@ -8,7 +8,7 @@ CREATE TABLE tunes (
     id         TEXT PRIMARY KEY,
     song_id    TEXT NOT NULL REFERENCES songs(id) ON DELETE CASCADE,
     name       TEXT NOT NULL DEFAULT '',
-    status     TEXT NOT NULL DEFAULT 'listening' CHECK (status IN ('listening', 'ready', 'failed')),
+    status     TEXT NOT NULL DEFAULT 'listening' CHECK (status IN ('listening', 'ready', 'failed', 'cancelled')),
     file       TEXT NOT NULL DEFAULT '',
     score      TEXT NOT NULL DEFAULT '',
     bpm        INTEGER NOT NULL DEFAULT 0,
@@ -26,6 +26,8 @@ CREATE INDEX tunes_status ON tunes(status, created_at);
 ALTER TABLE songs ADD COLUMN tune_id TEXT NOT NULL DEFAULT '';
 -- The tune the recording's takes follow; '' for none. While that tune is still listened to, the recording waits.
 ALTER TABLE recordings ADD COLUMN tune_id TEXT NOT NULL DEFAULT '';
+-- The tune's octaves as they were when the recording started; 0 until then.
+ALTER TABLE recordings ADD COLUMN tune_octaves INTEGER NOT NULL DEFAULT 0;
 
 -- One more kind of card. SQLite cannot change a CHECK: the table is rebuilt.
 CREATE TABLE items_new (

@@ -56,14 +56,14 @@ func scanRecording(rows *sql.Rows) (Recording, error) {
 	var r Recording
 	var created, finished int64
 	err := rows.Scan(&r.ID, &r.SongID, &r.LyricsID, &r.StyleID, &r.Status, &r.Error, &created, &finished,
-		&r.SourceTakeID, &r.KeepSeconds, &r.Model, &r.Led, &r.TuneID)
+		&r.SourceTakeID, &r.KeepSeconds, &r.Model, &r.Led, &r.TuneID, &r.TuneOctaves)
 	r.CreatedAt, r.FinishedAt = fromMillis(created), fromMillis(finished)
 	r.Takes = []Take{}
 	return r, err
 }
 
 const recordingColumns = `id, song_id, lyrics_id, style_id, status, error, created_at, finished_at, source_take_id,
-	keep_seconds, model, led, tune_id`
+	keep_seconds, model, led, tune_id, tune_octaves`
 
 func scanTake(rows *sql.Rows) (Take, error) {
 	var t Take
@@ -116,15 +116,15 @@ func (s *Store) addRecording(ctx context.Context, r Recording, seeds []int64) (R
 		var tune *sql.Row
 		if r.SourceTakeID != "" {
 			tune = tx.QueryRowContext(ctx,
-				`SELECT r.tune_id FROM takes t JOIN recordings r ON r.id = t.recording_id WHERE t.id = ? AND t.song_id = ?`,
+				`SELECT r.tune_id, r.tune_octaves FROM takes t JOIN recordings r ON r.id = t.recording_id WHERE t.id = ? AND t.song_id = ?`,
 				r.SourceTakeID, songID)
 		} else {
 			tune = tx.QueryRowContext(ctx,
 				`SELECT CASE WHEN s.tune_id <> '' THEN s.tune_id ELSE COALESCE(
-				 (SELECT id FROM tunes WHERE song_id = s.id AND status = ? ORDER BY created_at DESC, rowid DESC LIMIT 1), '') END
+				 (SELECT id FROM tunes WHERE song_id = s.id AND status = ? ORDER BY created_at DESC, rowid DESC LIMIT 1), '') END, 0
 				 FROM songs s WHERE s.id = ?`, TuneListening, songID)
 		}
-		err := tune.Scan(&r.TuneID)
+		err := tune.Scan(&r.TuneID, &r.TuneOctaves)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
@@ -132,9 +132,10 @@ func (s *Store) addRecording(ctx context.Context, r Recording, seeds []int64) (R
 			return err
 		}
 		_, err = tx.ExecContext(ctx,
-			`INSERT INTO recordings (id, song_id, lyrics_id, style_id, created_at, source_take_id, keep_seconds, tune_id)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-			r.ID, r.SongID, r.LyricsID, r.StyleID, r.CreatedAt.UnixMilli(), r.SourceTakeID, r.KeepSeconds, r.TuneID)
+			`INSERT INTO recordings (id, song_id, lyrics_id, style_id, created_at, source_take_id, keep_seconds, tune_id,
+			 tune_octaves) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			r.ID, r.SongID, r.LyricsID, r.StyleID, r.CreatedAt.UnixMilli(), r.SourceTakeID, r.KeepSeconds, r.TuneID,
+			r.TuneOctaves)
 		if err != nil {
 			return err
 		}
@@ -206,7 +207,10 @@ func (s *Store) ClaimRecording(ctx context.Context) (Recording, bool, error) {
 		if err != nil {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, `UPDATE recordings SET status = ? WHERE id = ?`, RecordingRunning, id)
+		// Where the sung line lies is settled now, for every request of the recording. A retake has it from its take.
+		_, err = tx.ExecContext(ctx,
+			`UPDATE recordings SET status = ?, tune_octaves = CASE WHEN source_take_id <> '' THEN tune_octaves
+			 ELSE COALESCE((SELECT octaves FROM tunes t WHERE t.id = recordings.tune_id), 0) END WHERE id = ?`, RecordingRunning, id)
 		return err
 	})
 	if errors.Is(err, sql.ErrNoRows) {

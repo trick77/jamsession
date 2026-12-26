@@ -107,6 +107,11 @@ func (c *Client) do(ctx context.Context, method, path string, body any) (*http.R
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
+	return c.send(req)
+}
+
+// send is do for a request built by the caller.
+func (c *Client) send(req *http.Request) (*http.Response, error) {
 	res, err := c.http.Do(req)
 	if err != nil {
 		return nil, err
@@ -127,8 +132,13 @@ func (c *Client) json(ctx context.Context, method, path string, body, dst any) e
 		return err
 	}
 	defer func() { _ = res.Body.Close() }()
+	return decodeAnswer(res, dst)
+}
+
+// decodeAnswer reads the JSON of a good answer into dst.
+func decodeAnswer(res *http.Response, dst any) error {
 	if err := json.NewDecoder(io.LimitReader(res.Body, maxJSON)).Decode(dst); err != nil {
-		werr := fmt.Errorf("worker: %s %s: %w", method, path, err)
+		werr := fmt.Errorf("worker: %s %s: %w", res.Request.Method, res.Request.URL.Path, err)
 		var syntax *json.SyntaxError
 		var typ *json.UnmarshalTypeError
 		// An empty body is an answer too. A body that broke off is not: the connection went, which may pass.
@@ -166,6 +176,28 @@ func (c *Client) Lines(ctx context.Context, id string, req workerapi.AlignReques
 	var al workerapi.Alignment
 	err := c.json(ctx, http.MethodPost, workerapi.LinesPath(url.PathEscape(id)), req, &al)
 	return al, err
+}
+
+// Tune has the melody of a recording written down: size bytes of audio of that mime. The answer takes as long as the
+// listening.
+func (c *Client) Tune(ctx context.Context, audio io.Reader, size int64, mime string) (workerapi.Tune, error) {
+	// NopCloser: the transport closes a body that can be closed, and the file is the caller's.
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+workerapi.PathTunes, io.NopCloser(audio))
+	if err != nil {
+		return workerapi.Tune{}, err
+	}
+	req.ContentLength = size
+	req.Header.Set("Content-Type", mime)
+	// The worker's 503 comes before the file is sent: it is asked every half minute while the Mac is busy.
+	req.Header.Set("Expect", "100-continue")
+	res, err := c.send(req)
+	if err != nil {
+		return workerapi.Tune{}, err
+	}
+	defer func() { _ = res.Body.Close() }()
+	var tune workerapi.Tune
+	err = decodeAnswer(res, &tune)
+	return tune, err
 }
 
 // Take asks how far a take is.

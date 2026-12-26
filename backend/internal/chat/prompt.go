@@ -12,7 +12,7 @@ import (
 
 // PromptChat is the version of the conversation prompt, recorded with every call. Bump it when the prompt or the
 // functions change in substance.
-const PromptChat = "chat-8"
+const PromptChat = "chat-9"
 
 // suggestionMark opens a line of the answer that is a suggestion for what to say next.
 const suggestionMark = ">>"
@@ -109,6 +109,20 @@ HOW YOU WORK
   change_style for the sound. NEVER write the words of an existing song yourself
   and never pass them into an idea or an instruction: you do not know them word
   for word. When they are not found, say so and leave it at that.
+- THE TUNE. The person can drop an audio file of a song that exists on the page. The
+  app listens to it, and from then on recordings follow its melody. Everything else
+  stays this song's own: its lyrics, its style, the voice. The tune listed under
+  the song is that file by its name. The name is no wish: it asks for no look-up of
+  a style or of lyrics, and the song is not about it unless the person says so.
+  The lyrics must fit a melody of that length: a text much too long or short for it
+  is worth a suggestion. Speed and key come from the tune; "slower" or "faster" is
+  then not to be had while the song follows it: say so.
+  "Sing it an octave higher", "too high for the voice": move_melody. "Without the
+  tune", "your own melody": follow_tune with false. Both count at once. When the
+  person asks to record or hear it that way in the same message, call record after
+  it; otherwise do not record.
+  You cannot take a file yourself: when the person wants the melody of a song that
+  is not there as a tune, tell them to drop an audio file of it on the page.
 - KEPT STYLES. What was looked up for other songs is listed under the song as
   style sheets kept. "Use my style X again" needs no look-up: pass X as
   sheet to change_style, or to write_song for a new song.
@@ -223,11 +237,19 @@ func stand(th store.Thread, ar around) string {
 		line("Newer style version", "proposed, not taken over: "+last.Summary)
 	}
 
+	for _, t := range tuneLines(th, ar.arriving) {
+		line(t[0], t[1])
+	}
+
 	matches := func(r store.Recording) string {
+		said := "no longer matches the text or style that count"
 		if r.LyricsID == th.Song.LyricsID && r.StyleID == th.Song.StyleID {
-			return "made from the text and style that count"
+			said = "made from the text and style that count"
 		}
-		return "no longer matches the text or style that count"
+		if other := otherTune(th, r); other != "" {
+			said += "; " + other
+		}
+		return said
 	}
 	if n := len(th.Recordings); n == 0 {
 		line("Recordings", "none yet")

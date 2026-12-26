@@ -57,9 +57,9 @@ func (s *Store) ListeningTunes(ctx context.Context) ([]Tune, error) {
 }
 
 // FinishTune stores what the listening found (score, bpm, keyscale, beats, seconds), marks the tune ready and
-// forgets its file, which the caller then removes. It becomes the song's current tune if the song has none, and the
-// recordings that waited for it can be claimed. A tune no longer listened to, one cancelled meanwhile for instance,
-// stays as it is: ErrNotFound, like an unknown id.
+// forgets its file, which the caller then removes. It becomes the song's current tune, also in the place of another:
+// dropping it was the person's own act. The recordings that waited for it can be claimed. A tune no longer listened
+// to, one cancelled meanwhile for instance, stays as it is: ErrNotFound, like an unknown id.
 func (s *Store) FinishTune(ctx context.Context, t Tune) error {
 	return s.tx(ctx, func(tx *sql.Tx) error {
 		res, err := tx.ExecContext(ctx,
@@ -74,7 +74,7 @@ func (s *Store) FinishTune(ctx context.Context, t Tune) error {
 		}
 		_, err = tx.ExecContext(ctx,
 			`UPDATE songs SET tune_id = ?1, updated_at = ?2
-			 WHERE id = (SELECT song_id FROM tunes WHERE id = ?1) AND tune_id = ''`, t.ID, s.stamp().UnixMilli())
+			 WHERE id = (SELECT song_id FROM tunes WHERE id = ?1)`, t.ID, s.stamp().UnixMilli())
 		return err
 	})
 }
@@ -82,12 +82,13 @@ func (s *Store) FinishTune(ctx context.Context, t Tune) error {
 // FailTune ends the listening without a score and forgets the tune's file, which the caller then removes. The
 // recordings that waited for it no longer follow it and can be claimed. ErrNotFound as in FinishTune.
 func (s *Store) FailTune(ctx context.Context, id, errText string) error {
-	return s.tx(ctx, func(tx *sql.Tx) error { return failTune(ctx, tx, id, errText) })
+	return s.tx(ctx, func(tx *sql.Tx) error { return endTune(ctx, tx, id, TuneFailed, errText) })
 }
 
-func failTune(ctx context.Context, tx *sql.Tx, id, errText string) error {
+// endTune ends a listening without a score, as failed or cancelled.
+func endTune(ctx context.Context, tx *sql.Tx, id, status, errText string) error {
 	res, err := tx.ExecContext(ctx, `UPDATE tunes SET status = ?, file = '', error = ? WHERE id = ? AND status = ?`,
-		TuneFailed, errText, id, TuneListening)
+		status, errText, id, TuneListening)
 	if err != nil {
 		return err
 	}
@@ -99,8 +100,8 @@ func failTune(ctx context.Context, tx *sql.Tx, id, errText string) error {
 	return err
 }
 
-// CancelTunes fails the song's tunes still listened to, with the error "cancelled", and returns them as they were,
-// so the caller can stop the one being listened to and remove the files.
+// CancelTunes ends the song's tunes still listened to as cancelled and returns them as they were, so the caller can
+// stop the one being listened to and remove the files. Their recordings can be claimed, as after FailTune.
 func (s *Store) CancelTunes(ctx context.Context, songID string) ([]Tune, error) {
 	var tunes []Tune
 	err := s.tx(ctx, func(tx *sql.Tx) error {
@@ -111,7 +112,7 @@ func (s *Store) CancelTunes(ctx context.Context, songID string) ([]Tune, error) 
 			return err
 		}
 		for _, t := range tunes {
-			if err := failTune(ctx, tx, t.ID, "cancelled"); err != nil {
+			if err := endTune(ctx, tx, t.ID, TuneCancelled, ""); err != nil {
 				return err
 			}
 		}

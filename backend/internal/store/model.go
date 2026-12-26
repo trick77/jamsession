@@ -140,8 +140,9 @@ const (
 	// TuneListening is a tune whose recording waits to be listened to or is being listened to.
 	TuneListening = "listening"
 	TuneReady     = "ready"
-	// TuneFailed is a tune nothing could be heard in, or whose listening was cancelled.
-	TuneFailed = "failed"
+	// TuneFailed is a tune nothing could be heard in, TuneCancelled one whose listening the person stopped.
+	TuneFailed    = "failed"
+	TuneCancelled = "cancelled"
 )
 
 // Tune is a recording of an existing song that was dropped on this one: new recordings follow its melody, in the
@@ -264,6 +265,8 @@ type Recording struct {
 	// TuneID is the tune the takes follow; empty for none. A queued recording whose tune is still listened to waits
 	// for it.
 	TuneID string `json:"tuneId"`
+	// TuneOctaves is the tune's Octaves as they were when the recording started; 0 while it is queued.
+	TuneOctaves int `json:"tuneOctaves"`
 	// Led is the take of this recording that the queue itself made the song's current one; empty when it made
 	// none, or when the user has chosen a take since.
 	Led   string `json:"-"`

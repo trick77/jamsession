@@ -23,7 +23,9 @@ const (
 	// does, minutes. The worker keeps nothing: it hands the file to the music service, has it transcribed and
 	// removes it there again, so an answer that got lost is asked for again.
 	//
-	// Beside 503 it answers StatusNoTunes, StatusTuneTooLarge and StatusNoTune, which asking again does not change.
+	// 503 also says that the Mac is busy; where the worker can tell, it comes before the file is read, so that a
+	// request with "Expect: 100-continue" does not send it. StatusNoTunes, StatusTuneTooLarge and StatusNoTune are
+	// what asking again does not change.
 	PathTunes = "/v1/tunes"
 )
 
@@ -167,11 +169,13 @@ type RecordRequest struct {
 	Beats int `json:"beats,omitempty"`
 	// Language of the vocals as a code ("de").
 	Language string `json:"language,omitempty"`
-	// Score is what the takes follow, in ABC notation: the melody comes from it, the chords are chosen anew. Empty
-	// leaves the melody to the music model.
+	// Score is what the takes follow, in ABC notation: the melody comes from it, the chords are chosen anew (the
+	// worker strips the chord names). Empty leaves the melody to the music model. With a Score the worker leaves out
+	// BPM, Keyscale and Beats: the score has its own, and a value beside it would win. Seconds still counts, up to
+	// MaxTuneSeconds; without it the music model picks a length of its own, not the score's.
 	Score string `json:"score,omitempty"`
-	// Octaves moves the score's vocal line by whole octaves, -MaxOctaves to MaxOctaves; 0 leaves it. It means
-	// nothing without a Score.
+	// Octaves moves the score's vocal line by whole octaves, -MaxOctaves to MaxOctaves; 0 leaves it. The worker moves
+	// the notes itself: not every music model can. It means nothing without a Score.
 	Octaves int `json:"octaves,omitempty"`
 	// Seed of the first take, the next ones count up from it; 0 draws one.
 	Seed int64 `json:"seed,omitempty"`
