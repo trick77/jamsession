@@ -105,7 +105,7 @@ type TuneStore interface {
 	ListeningTunes(ctx context.Context) ([]store.Tune, error)
 	FinishTune(ctx context.Context, t store.Tune) error
 	FailTune(ctx context.Context, id, errText string) error
-	CancelTunes(ctx context.Context, songID string) ([]store.Tune, error)
+	CancelTunes(ctx context.Context, songID, tuneID string) ([]store.Tune, error)
 }
 
 // TuneWorker writes a recording's melody down; *Client has it.
@@ -300,17 +300,19 @@ func (l *Listener) Listen(ctx context.Context, songID, name string, file io.Read
 	return t.ID, nil
 }
 
-// Cancel stops the listening to the song's tunes.
-func (l *Listener) Cancel(ctx context.Context, songID string) error {
-	l.mu.Lock()
-	e := l.expects[songID]
-	if e != nil {
-		e.cancelled = true
+// Cancel stops the listening to the song's tune of that id; an empty one means all of them and the file expected.
+func (l *Listener) Cancel(ctx context.Context, songID, tuneID string) error {
+	if tuneID == "" {
+		l.mu.Lock()
+		e := l.expects[songID]
+		if e != nil {
+			e.cancelled = true
+		}
+		l.mu.Unlock()
+		l.settle(songID, e)
 	}
-	l.mu.Unlock()
-	l.settle(songID, e)
 
-	tunes, err := l.st.CancelTunes(ctx, songID)
+	tunes, err := l.st.CancelTunes(ctx, songID, tuneID)
 	if err != nil {
 		return err
 	}

@@ -19,8 +19,8 @@
 //	                                       for one that broke off
 //	POST   /api/songs/{id}/tune/octaves    Octaves → store.Tune; moves the sung line of the song's current tune, for
 //	                                       recordings that start from now on; 409 when the song has none
-//	POST   /api/songs/{id}/cancel          Cancel → 204; stops the answer, the song's recordings, its covers or the
-//	                                       listening to its tunes
+//	POST   /api/songs/{id}/cancel          Cancel → 204; stops the answer, the song's recordings, its covers, or the
+//	                                       listening to one of its tunes or to all of them
 //	GET    /api/songs/{id}/events          server-sent events: "changed" whenever the thread should be read again
 //	POST   /api/takes/{id}/rating          Rating → 204
 //	GET    /api/takes/{id}/audio           the take's MP3, with Range support
@@ -120,6 +120,10 @@ type Octaves struct {
 type Cancel struct {
 	// What is CancelAnswer, CancelRecording, CancelCover or CancelTune.
 	What string `json:"what"`
+	// TuneID, only with CancelTune, stops the listening to that one tune: {"what": "tune", "tuneId": "…"}. One no
+	// longer listened to is stopped already: 204. Left out, it means every tune of the song still listened to, and the
+	// file expected from NewSong.Tune too, which has no id yet.
+	TuneID string `json:"tuneId,omitempty"`
 }
 
 // What a Cancel stops.
@@ -190,8 +194,9 @@ type Talker interface {
 type Recorder interface {
 	// Record queues takes of the song from those versions and returns the recording's id. count is the number of
 	// variants; it adds the recording's card to the thread itself. The takes follow the song's current tune if it
-	// has one, which is always ready. A song without one whose dropped tune is still listened to: the recording
-	// waits for that tune and follows it, or starts without one when the listening fails or is cancelled.
+	// has one, which is always ready; they are then as long as the tune, whatever length the style names. A song
+	// without one whose dropped tune is still listened to: the recording waits for that tune and follows it. When the
+	// listening fails or is cancelled it follows the tune the song has by then, or none.
 	Record(ctx context.Context, songID, lyricsID, styleID string, count int) (string, error)
 	// Retake queues takes that keep the first seconds of that take and record the rest again, from the versions
 	// the take was recorded from, and returns the new recording's id. It adds the recording's card itself.
@@ -241,13 +246,15 @@ type Listener interface {
 	// it returns; an error of the reader comes back as it is, ErrNotAudio is its own refusal.
 	//
 	// When the listening ends the tune becomes the song's current one, also in the place of another: the newest drop
-	// takes over. The recordings that waited for it start; after a listening that failed they start without a tune,
-	// and a note in the thread says why it failed. A Mac that is away or busy only makes it last longer. The file is
-	// removed however it ends.
+	// takes over. The recordings that waited for it start; after a listening that failed they follow the song's
+	// current tune, or none when it has none, and a note in the thread says why it failed. A Mac that is away or busy
+	// only makes it last longer. The file is removed however it ends.
 	Listen(ctx context.Context, songID, name string, file io.Reader, mime string) (tuneID string, err error)
-	// Cancel stops the listening to the song's tunes and removes their files. The tunes read as cancelled, and the
-	// recordings that waited for them start without one. A file that is expected is not waited for any more.
-	Cancel(ctx context.Context, songID string) error
+	// Cancel stops the listening to the song's tune of that id and removes its file; none by that id still listened to
+	// is no error. The tune reads as cancelled, and the recordings that waited for it start as after a listening that
+	// failed. An empty tuneID stops the listening to all of the song's tunes, and a file that is expected is not waited
+	// for any more.
+	Cancel(ctx context.Context, songID, tuneID string) error
 	// Expect says that a file is about to be dropped on the song (NewSong.Tune): until Listen has taken it, Await
 	// waits for it. An upload that does not begin within a minute is no longer expected.
 	Expect(songID string)

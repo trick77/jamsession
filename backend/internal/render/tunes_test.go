@@ -361,7 +361,7 @@ func TestCancelTune_WhileListening(t *testing.T) {
 	r.run(r.q)
 	r.listen(r.l)
 	waittest.Recv(t, "the worker being asked", r.ear.entered)
-	if err := r.l.Cancel(t.Context(), r.song.ID); err != nil {
+	if err := r.l.Cancel(t.Context(), r.song.ID, ""); err != nil {
 		t.Fatal(err)
 	}
 	for _, id := range []string{id, second} {
@@ -376,8 +376,10 @@ func TestCancelTune_WhileListening(t *testing.T) {
 	}
 
 	// The loop is free at once: the call to the worker was given up.
+	third := r.drop("three")
+	waittest.Recv(t, "the worker being asked again", r.ear.entered)
 	r.ear.replies <- melody
-	r.waitTune(r.drop("three"), store.TuneReady)
+	r.waitTune(third, store.TuneReady)
 	for _, it := range r.items() {
 		if it.Kind == store.ItemNote {
 			t.Errorf("a cancel left a note: %+v", it)
@@ -385,8 +387,50 @@ func TestCancelTune_WhileListening(t *testing.T) {
 	}
 	// Nothing left to cancel: no error, no notification.
 	before := r.n.count(r.song.ID)
-	if err := r.l.Cancel(t.Context(), r.song.ID); err != nil || r.n.count(r.song.ID) != before {
+	if err := r.l.Cancel(t.Context(), r.song.ID, ""); err != nil || r.n.count(r.song.ID) != before {
 		t.Errorf("cancel of nothing: %v, %d notifications", err, r.n.count(r.song.ID)-before)
+	}
+}
+
+// Named, only that tune is stopped: neither the other ones nor a file still expected.
+func TestCancelTune_One(t *testing.T) {
+	r := newTuneRig(t)
+	first, second, third := r.drop("one"), r.drop("two"), r.drop("three")
+	r.l.Expect(r.song.ID)
+	r.listen(r.l)
+	waittest.Recv(t, "the worker being asked", r.ear.entered)
+	cancel := func(id string) {
+		t.Helper()
+		if err := r.l.Cancel(t.Context(), r.song.ID, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// One that waits its turn: the one being listened to goes on.
+	cancel(second)
+	if got := []string{r.tune(first).Status, r.tune(second).Status, r.tune(third).Status}; !slices.Equal(got,
+		[]string{store.TuneListening, store.TuneCancelled, store.TuneListening}) {
+		t.Fatalf("statuses %v, want only the second cancelled", got)
+	}
+	if n := len(r.files()); n != 2 {
+		t.Errorf("%d files kept, want those of the other two", n)
+	}
+	if !r.l.Expected(r.song.ID) {
+		t.Error("the expected file is given up on")
+	}
+	r.ear.replies <- melody
+	r.waitTune(first, store.TuneReady)
+
+	// The one being listened to: the call to the worker is given up, and the loop is free.
+	waittest.Recv(t, "the worker being asked for the third", r.ear.entered)
+	cancel(third)
+	fourth := r.drop("four")
+	// Answered only once asked: the call given up could take the answer otherwise.
+	waittest.Recv(t, "the worker being asked for the fourth", r.ear.entered)
+	r.ear.replies <- melody
+	r.waitTune(fourth, store.TuneReady)
+	if calls := r.ear.heard(); len(calls) != 3 || calls[1].body != "three" || calls[2].body != "four" {
+		t.Errorf("the worker was sent %+v", calls)
 	}
 }
 
@@ -505,7 +549,7 @@ func TestExpect_CancelledWhileArriving(t *testing.T) {
 	if _, err := sender.Write([]byte("half")); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.l.Cancel(t.Context(), r.song.ID); err != nil {
+	if err := r.l.Cancel(t.Context(), r.song.ID, ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := r.l.Await(waittest.Context(t), r.song.ID); err != nil {

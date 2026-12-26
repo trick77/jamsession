@@ -44,10 +44,10 @@ func (f *fakeListener) Listen(ctx context.Context, songID, name string, file io.
 	return id, err
 }
 
-func (f *fakeListener) Cancel(_ context.Context, songID string) error {
+func (f *fakeListener) Cancel(_ context.Context, songID, tuneID string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.log.add("tune " + songID)
+	f.log.add(strings.TrimSpace("tune " + songID + " " + tuneID))
 	return f.err
 }
 
@@ -206,8 +206,10 @@ func TestCancel_Tune(t *testing.T) {
 	s := r.newSong("A", "T")
 	path := "/api/songs/" + s.ID + "/cancel"
 	r.want(r.do(http.MethodPost, path, api.Cancel{What: api.CancelTune}), http.StatusNoContent)
-	if got, want := r.cancels.all(), []string{"tune " + s.ID}; !slices.Equal(got, want) {
-		t.Fatalf("cancelled %v, want %v: the recordings go on", got, want)
+	r.want(r.do(http.MethodPost, path, api.Cancel{What: api.CancelTune, TuneID: "tu1"}), http.StatusNoContent)
+	r.want(r.do(http.MethodPost, path, api.Cancel{What: api.CancelRecording, TuneID: "tu1"}), http.StatusBadRequest)
+	if got, want := r.cancels.all(), []string{"tune " + s.ID, "tune " + s.ID + " tu1"}; !slices.Equal(got, want) {
+		t.Fatalf("cancelled %v, want %v: all of them, then the one named, and the recordings go on", got, want)
 	}
 	r.want(r.do(http.MethodPost, "/api/songs/nope/cancel", api.Cancel{What: api.CancelTune}), http.StatusNotFound)
 	r.tunes.err = errors.New("database is locked")

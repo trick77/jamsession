@@ -354,7 +354,7 @@ func TestClosed(t *testing.T) {
 		"ListeningTunes":   func() error { _, err := s.ListeningTunes(ctx); return err }(),
 		"FinishTune":       s.FinishTune(ctx, Tune{ID: "x"}),
 		"FailTune":         s.FailTune(ctx, "x", ""),
-		"CancelTunes":      func() error { _, err := s.CancelTunes(ctx, "x"); return err }(),
+		"CancelTunes":      func() error { _, err := s.CancelTunes(ctx, "x", ""); return err }(),
 		"SetTuneOctaves":   s.SetTuneOctaves(ctx, "x", "y", 1),
 		"UseTune":          s.UseTune(ctx, "x", "y"),
 		"UseNoTune":        s.UseNoTune(ctx, "x"),

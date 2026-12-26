@@ -197,7 +197,7 @@ func (a *App) newSong(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := a.Talker.Say(r.Context(), song.ID, api.Message{Text: in.Text}); err != nil {
 		if in.Tune {
-			if lerr := a.Listener.Cancel(context.WithoutCancel(r.Context()), song.ID); lerr != nil {
+			if lerr := a.Listener.Cancel(context.WithoutCancel(r.Context()), song.ID, ""); lerr != nil {
 				a.Log.ErrorContext(r.Context(), "stop expecting a tune", "song", song.ID, logging.Err(lerr))
 			}
 		}
@@ -237,7 +237,7 @@ func (a *App) deleteSong(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// After the recordings: one that waited for a tune would start when its listening is cancelled.
-	if err := a.Listener.Cancel(ctx, song.ID); err != nil {
+	if err := a.Listener.Cancel(ctx, song.ID, ""); err != nil {
 		httpx.ServerError(w, r, err, "could not stop listening to the song's tunes")
 		return
 	}
@@ -409,6 +409,10 @@ func (a *App) cancel(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusBadRequest, "what is answer, recording, cover or tune")
 		return
 	}
+	if in.TuneID != "" && in.What != api.CancelTune {
+		httpx.WriteError(w, http.StatusBadRequest, "tuneId goes with tune only")
+		return
+	}
 	song, ok := a.song(w, r)
 	if !ok {
 		return
@@ -424,7 +428,7 @@ func (a *App) cancel(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	case api.CancelTune:
-		if err := a.Listener.Cancel(ctx, song.ID); err != nil {
+		if err := a.Listener.Cancel(ctx, song.ID, in.TuneID); err != nil {
 			httpx.ServerError(w, r, err, "could not stop listening to the song's tunes")
 			return
 		}

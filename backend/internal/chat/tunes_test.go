@@ -41,8 +41,8 @@ func (f *fakeListener) Listen(context.Context, string, string, io.Reader, string
 	return "", errors.New("not used by the conversation")
 }
 
-func (f *fakeListener) Cancel(ctx context.Context, songID string) error {
-	_, err := f.st.CancelTunes(ctx, songID)
+func (f *fakeListener) Cancel(ctx context.Context, songID, tuneID string) error {
+	_, err := f.st.CancelTunes(ctx, songID, tuneID)
 	return err
 }
 
@@ -219,6 +219,26 @@ func TestFollowTune_whileListening(t *testing.T) {
 		if !strings.Contains(res[i], want) {
 			t.Errorf("function result %d %q lacks %q", i, res[i], want)
 		}
+	}
+}
+
+// Off means off for a recording that waits as well, also when the song has an older tune it could fall back to.
+func TestFollowTune_offForAWaitingRecording(t *testing.T) {
+	e := newEnv(t, script(does(call(toolFollowTune, `{"follow":false}`)), says("Ohne.")))
+	s, lyrics, style := e.written()
+	older, _ := e.tune(s.ID, "old.mp3", false), e.tune(s.ID, "new.mp3", false)
+	rec, err := e.st.AddRecording(t.Context(), s.ID, lyrics.ID, style.ID, []int64{1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	older.Score = "X:1"
+	if err := e.st.FinishTune(t.Context(), older); err != nil {
+		t.Fatal(err)
+	}
+	e.say(s.ID, "Doch ohne die Melodie")
+	th := e.answered(s.ID, store.ItemAssistant, 1)
+	if got, err := e.st.Recording(t.Context(), rec.ID); err != nil || got.TuneID != "" || th.Song.TuneID != "" {
+		t.Errorf("the waiting recording follows %q, the song %q (%v), want neither to follow one", got.TuneID, th.Song.TuneID, err)
 	}
 }
 

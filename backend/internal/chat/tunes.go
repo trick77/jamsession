@@ -192,14 +192,15 @@ func (t *turn) followTune(follow bool) (string, error) {
 			}
 			return "Nothing changed: the song follows no tune.", nil
 		}
-		// Also one still listened to: it would take the song over when it is done.
-		if listening {
-			if err := t.c.tunes.Cancel(t.ctx, t.songID); err != nil {
+		// Before the listening ends: the recordings that wait for that then follow what the song has.
+		if hasCur {
+			if err := t.c.store.UseNoTune(t.ctx, t.songID); err != nil {
 				return "", err
 			}
 		}
-		if hasCur {
-			if err := t.c.store.UseNoTune(t.ctx, t.songID); err != nil {
+		// Also one still listened to: it would take the song over when it is done.
+		if listening {
+			if err := t.c.tunes.Cancel(t.ctx, t.songID, ""); err != nil {
 				return "", err
 			}
 		}

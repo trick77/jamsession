@@ -104,10 +104,20 @@ func TestTunes(t *testing.T) {
 	if files := must[[]string](t)(s.TuneFiles(ctx, song.ID)); !slices.Equal(files, []string{"tunes/4.m4a"}) {
 		t.Errorf("TuneFiles: %#v, want the one still listened to", files)
 	}
-	if cancelled := must[[]Tune](t)(s.CancelTunes(ctx, song.ID)); len(cancelled) != 1 || cancelled[0] != third {
+	// Named, only that one, and only where it belongs.
+	for name, id := range map[string]string{"another song's": foreign.ID, "a ready one": first.ID, "unknown": "nope"} {
+		if got := must[[]Tune](t)(s.CancelTunes(ctx, song.ID, id)); len(got) != 0 {
+			t.Errorf("CancelTunes naming %s: %#v, want none", name, got)
+		}
+	}
+	fourth := must[Tune](t)(s.AddTune(ctx, Tune{SongID: song.ID, Name: "Two.m4a", File: "tunes/5.m4a"}))
+	if got := must[[]Tune](t)(s.CancelTunes(ctx, song.ID, fourth.ID)); len(got) != 1 || got[0] != fourth {
+		t.Fatalf("CancelTunes by id: %#v, want the one named", got)
+	}
+	if cancelled := must[[]Tune](t)(s.CancelTunes(ctx, song.ID, "")); len(cancelled) != 1 || cancelled[0] != third {
 		t.Fatalf("CancelTunes: %#v, want the open one", cancelled)
 	}
-	if again := must[[]Tune](t)(s.CancelTunes(ctx, song.ID)); again == nil || len(again) != 0 {
+	if again := must[[]Tune](t)(s.CancelTunes(ctx, song.ID, "")); again == nil || len(again) != 0 {
 		t.Errorf("CancelTunes twice: %#v, want an empty, non-nil list", again)
 	}
 	if got := must[Tune](t)(s.Tune(ctx, third.ID)); got.Status != TuneCancelled || got.File != "" || got.Error != "" {
@@ -122,8 +132,9 @@ func TestTunes(t *testing.T) {
 	}
 
 	th := must[Thread](t)(s.Thread(ctx, song.ID))
-	if len(th.Tunes) != 3 || th.Tunes[0].ID != first.ID || th.Tunes[1].ID != second.ID || th.Tunes[2].ID != third.ID {
-		t.Errorf("Thread tunes: %#v, want the song's three in the order dropped", th.Tunes)
+	if len(th.Tunes) != 4 || th.Tunes[0].ID != first.ID || th.Tunes[1].ID != second.ID || th.Tunes[2].ID != third.ID ||
+		th.Tunes[3].ID != fourth.ID {
+		t.Errorf("Thread tunes: %#v, want the song's four in the order dropped", th.Tunes)
 	}
 	if empty := must[Thread](t)(s.Thread(ctx, must[Song](t)(s.CreateSong(ctx, "")).ID)); empty.Tunes == nil || len(empty.Tunes) != 0 {
 		t.Errorf("Thread of a new song: tunes %#v, want an empty, non-nil list", empty.Tunes)
@@ -215,10 +226,11 @@ func TestRecordings_Tune(t *testing.T) {
 	}
 
 	// A listening that fails or is cancelled lets the recording go without the tune.
-	for name, end := range map[string]func(Tune) error{
+	ends := map[string]func(Tune) error{
 		"failed":    func(t Tune) error { return s.FailTune(ctx, t.ID, "x") },
-		"cancelled": func(t Tune) error { _, err := s.CancelTunes(ctx, t.SongID); return err },
-	} {
+		"cancelled": func(t Tune) error { _, err := s.CancelTunes(ctx, t.SongID, t.ID); return err },
+	}
+	for name, end := range ends {
 		tune := must[Tune](t)(s.AddTune(ctx, Tune{SongID: other.ID, File: "c"}))
 		r := record(other.ID)
 		if r.TuneID != tune.ID {
@@ -229,6 +241,25 @@ func TestRecordings_Tune(t *testing.T) {
 		claim(r.ID)
 		if got := must[Recording](t)(s.Recording(ctx, r.ID)); got.TuneID != "" {
 			t.Errorf("%s: recording still follows %q", name, got.TuneID)
+		}
+	}
+
+	// With an older drop heard meanwhile, it follows that one, as the song does.
+	for name, end := range ends {
+		song := must[Song](t)(s.CreateSong(ctx, ""))
+		older := must[Tune](t)(s.AddTune(ctx, Tune{SongID: song.ID, File: "d"}))
+		newer := must[Tune](t)(s.AddTune(ctx, Tune{SongID: song.ID, File: "e"}))
+		r := record(song.ID)
+		if r.TuneID != newer.ID {
+			t.Fatalf("%s: recording follows %q, want the newest drop %q", name, r.TuneID, newer.ID)
+		}
+		check(t, s.FinishTune(ctx, Tune{ID: older.ID, Score: score}))
+		check(t, s.SetTuneOctaves(ctx, song.ID, older.ID, 1))
+		claim("")
+		check(t, end(newer))
+		claim(r.ID)
+		if got := must[Recording](t)(s.Recording(ctx, r.ID)); got.TuneID != older.ID || got.TuneOctaves != 1 {
+			t.Errorf("%s: recording follows %q by %d octaves, want the song's %q by 1", name, got.TuneID, got.TuneOctaves, older.ID)
 		}
 	}
 }

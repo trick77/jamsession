@@ -80,7 +80,8 @@ func (s *Store) FinishTune(ctx context.Context, t Tune) error {
 }
 
 // FailTune ends the listening without a score and forgets the tune's file, which the caller then removes. The
-// recordings that waited for it no longer follow it and can be claimed. ErrNotFound as in FinishTune.
+// recordings that waited for it follow the song's current tune instead, or none when it has none, and can be claimed.
+// ErrNotFound as in FinishTune.
 func (s *Store) FailTune(ctx context.Context, id, errText string) error {
 	return s.tx(ctx, func(tx *sql.Tx) error { return endTune(ctx, tx, id, TuneFailed, errText) })
 }
@@ -95,19 +96,23 @@ func endTune(ctx context.Context, tx *sql.Tx, id, status, errText string) error 
 	if err := affected(res); err != nil {
 		return err
 	}
-	// Whatever its status: no recording of a tune still listened to can have started.
-	_, err = tx.ExecContext(ctx, `UPDATE recordings SET tune_id = '' WHERE tune_id = ?`, id)
+	// Whatever its status: no recording of a tune still listened to can have started. The song may have got a tune
+	// since they were queued, from an older drop that was heard meanwhile.
+	_, err = tx.ExecContext(ctx,
+		`UPDATE recordings SET tune_id = (SELECT tune_id FROM songs WHERE id = recordings.song_id) WHERE tune_id = ?`, id)
 	return err
 }
 
-// CancelTunes ends the song's tunes still listened to as cancelled and returns them as they were, so the caller can
-// stop the one being listened to and remove the files. Their recordings can be claimed, as after FailTune.
-func (s *Store) CancelTunes(ctx context.Context, songID string) ([]Tune, error) {
+// CancelTunes ends the song's tunes still listened to as cancelled, only the one named by tuneID unless that is
+// empty, and returns them as they were, so the caller can stop the one being listened to and remove the files. None
+// is no error. Their recordings can be claimed, as after FailTune.
+func (s *Store) CancelTunes(ctx context.Context, songID, tuneID string) ([]Tune, error) {
 	var tunes []Tune
 	err := s.tx(ctx, func(tx *sql.Tx) error {
 		var err error
 		tunes, err = collect(ctx, tx, scanTune,
-			`SELECT `+tuneColumns+` FROM tunes WHERE song_id = ? AND status = ? ORDER BY created_at, rowid`, songID, TuneListening)
+			`SELECT `+tuneColumns+` FROM tunes WHERE song_id = ?1 AND status = ?2 AND ?3 IN ('', id) ORDER BY created_at, rowid`,
+			songID, TuneListening, tuneID)
 		if err != nil {
 			return err
 		}
