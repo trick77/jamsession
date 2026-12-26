@@ -4,9 +4,9 @@ import type {
   Line,
   Mark,
   Recording,
-  Song,
   Take,
   Thread,
+  Tune,
 } from "./api";
 import type { Facts } from "./format";
 
@@ -122,14 +122,40 @@ export function isActive(recording: Recording): boolean {
   return recording.status === "queued" || recording.status === "running";
 }
 
-// What a recording was sung from that no longer counts.
+// How a recording differs from what counts now; each has its words in copy.take.stale. "noTune": it was made without
+// the song's tune; "tuneOff": it follows one and the song none; "higher" and "lower": it sings the tune that way
+// against where it is set now.
+export type Staleness =
+  "lyrics" | "style" | "noTune" | "otherTune" | "tuneOff" | "higher" | "lower";
+
 export function staleness(
-  song: Song,
+  { song, tunes }: Pick<Thread, "song" | "tunes">,
   recording: Recording,
-): "lyrics" | "style" | null {
+): Staleness | null {
   if (song.lyricsId && recording.lyricsId !== song.lyricsId) return "lyrics";
   if (song.styleId && recording.styleId !== song.styleId) return "style";
-  return null;
+  const tune = tunes.find((t) => t.id === recording.tuneId);
+  if (recording.tuneId !== song.tuneId) {
+    if (!recording.tuneId) return "noTune";
+    // That one is about to be the song's.
+    if (tune?.status === "listening") return null;
+    return song.tuneId ? "otherTune" : "tuneOff";
+  }
+  // A queued recording takes the octaves as they are when it starts.
+  if (!tune || recording.status === "queued") return null;
+  if (recording.tuneOctaves === tune.octaves) return null;
+  return recording.tuneOctaves > tune.octaves ? "higher" : "lower";
+}
+
+// The tune a queued recording waits for, while that one is still being listened to.
+export function awaitedTune(
+  thread: Thread,
+  recording: Recording,
+): Tune | undefined {
+  if (recording.status !== "queued" || !recording.tuneId) return undefined;
+  return thread.tunes.find(
+    (t) => t.id === recording.tuneId && t.status === "listening",
+  );
 }
 
 // A cover that is waiting for its turn or being painted.

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import type { Mark } from "../api";
 import { copy } from "../copy";
+import { TunePicker } from "../Tune";
 
 // Where the user says what should happen: a sentence, the markers it is about, and up to three things to tap
 // instead of typing.
@@ -11,6 +12,8 @@ export function Composer(props: {
   onSend(text: string): void;
   // What was sent last is still being answered and nothing more is taken; what is typed meanwhile stays.
   busy?: boolean;
+  // Takes a recording whose tune is to be followed; without it none can be picked.
+  onTune?(file: File): void;
 }) {
   const [text, setText] = useState("");
   const input = useRef<HTMLTextAreaElement>(null);
@@ -84,6 +87,15 @@ export function Composer(props: {
           }}
           onKeyDown={onKeyDown}
         />
+        {props.onTune && (
+          <TunePicker
+            className="pick"
+            label={copy.tune.add}
+            onFile={props.onTune}
+          >
+            ♪
+          </TunePicker>
+        )}
         <button
           type="button"
           className="send"

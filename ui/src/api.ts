@@ -1,5 +1,6 @@
 // The API's wire types and a typed client. Times are RFC 3339 UTC; a time that never happened is
 // "0001-01-01T00:00:00Z". The contract is backend/internal/api/api.go, the rows are backend/internal/store/model.go.
+import { audioType } from "./audio";
 
 // Who a song is by. The four texts are prose for the reader; an empty one has not been written yet.
 export type Artist = {
@@ -41,6 +42,8 @@ export type Song = {
   styleId: string;
   takeId: string;
   coverId: string;
+  // The tune new recordings follow, always a ready one; empty for none.
+  tuneId: string;
   // The page colour: the current cover's, else the artist's; -1 for neither.
   hue: number;
   createdAt: string;
@@ -107,6 +110,26 @@ export type Cover = {
   // The picture's main colour (0 to 359); -1 until it was looked at.
   hue: number;
   costNanoUsd: number;
+  createdAt: string;
+};
+
+export type TuneStatus = "listening" | "ready" | "failed" | "cancelled";
+
+// A recording of an existing song the user dropped: new recordings follow its melody.
+export type Tune = {
+  id: string;
+  songId: string;
+  // The file's name.
+  name: string;
+  status: TuneStatus;
+  hasScore: boolean;
+  // 0, or empty for keyscale, until it is ready and where the listening could not tell.
+  bpm: number;
+  keyscale: string;
+  beats: number;
+  seconds: number;
+  // How many octaves higher (or, below 0, lower) than in the file it is sung: -2 to 2.
+  octaves: number;
   createdAt: string;
 };
 
@@ -200,6 +223,10 @@ export type Recording = {
   songId: string;
   lyricsId: string;
   styleId: string;
+  // The tune it follows; empty for none. While that one is still listened to, the recording waits for it.
+  tuneId: string;
+  // The tune's octaves as they were when it started; 0 while it is queued.
+  tuneOctaves: number;
   status: RecordingStatus;
   createdAt: string;
   finishedAt: string;
@@ -219,10 +246,11 @@ export type ItemKind =
   | "recording"
   | "note"
   | "cover"
-  | "sheet";
+  | "sheet"
+  | "tune";
 
-// One entry of a thread. For "lyrics", "style", "recording", "cover" and "sheet" ref names the row to show. data
-// is JSON text:
+// One entry of a thread. For "lyrics", "style", "recording", "cover", "sheet" and "tune" ref names the row to
+// show. data is JSON text:
 // "user" → {marks: Mark[]} or empty; "assistant" → {suggestions: string[]} (at most three next things to say) or
 // empty; "names" → {what: "title" | "artist", names: string[]};
 // "note" → {fix: string, marks?: Mark[]} (the message to send when the user accepts the proposed fix) or empty.
@@ -252,6 +280,8 @@ export type Thread = {
   styles: Style[];
   recordings: Recording[];
   covers: Cover[];
+  // In the order they were dropped, whatever became of them.
+  tunes: Tune[];
   // The style sheets the thread's cards show.
   sheets: Sheet[];
   exclusions: Exclusion[];
@@ -275,12 +305,17 @@ export type Use =
   | { styleId: string }
   | { takeId: string }
   | { coverId: string }
+  | { tuneId: string }
+  // Takes the tune off the song.
+  | { noTune: true }
   | { title: string };
 
 export type Status = {
   worker: "ready" | "busy" | "loading" | "away";
   model: string;
   waiting: number;
+  // Whether the worker can listen to tunes right now; false while it is away, too.
+  tunes: boolean;
 };
 
 // The server's own words for a failed request, or the status when it sent none. For the log: the interface shows
@@ -292,6 +327,24 @@ export class ApiError extends Error {
   ) {
     super(message);
   }
+}
+
+async function failureOf(res: Response): Promise<ApiError> {
+  let message = `HTTP ${res.status}`;
+  try {
+    const failed: unknown = await res.json();
+    if (
+      typeof failed === "object" &&
+      failed !== null &&
+      "error" in failed &&
+      typeof failed.error === "string"
+    ) {
+      message = failed.error;
+    }
+  } catch {
+    // Not JSON (a proxy's page): the status stands.
+  }
+  return new ApiError(res.status, message);
 }
 
 async function request<T>(
@@ -308,23 +361,7 @@ async function request<T>(
     headers,
     body: body === undefined ? undefined : JSON.stringify(body),
   });
-  if (!res.ok) {
-    let message = `HTTP ${res.status}`;
-    try {
-      const failed: unknown = await res.json();
-      if (
-        typeof failed === "object" &&
-        failed !== null &&
-        "error" in failed &&
-        typeof failed.error === "string"
-      ) {
-        message = failed.error;
-      }
-    } catch {
-      // Not JSON (a proxy's page): the status stands.
-    }
-    throw new ApiError(res.status, message);
-  }
+  if (!res.ok) throw await failureOf(res);
   if (res.status === 202 || res.status === 204) return undefined as T;
   return (await res.json()) as T;
 }
@@ -333,9 +370,46 @@ export function listSongs(signal?: AbortSignal): Promise<Song[]> {
   return request<Song[]>("GET", "/api/songs", undefined, signal);
 }
 
-// Starts a song from its first message; the conversation answers in the thread.
-export function createSong(text: string, artist: string): Promise<Song> {
-  return request<Song>("POST", "/api/songs", { text, artist });
+// Starts a song from its first message; the conversation answers in the thread. With tune the file of one follows
+// right after (dropTune), and the first recording waits for it.
+export function createSong(
+  text: string,
+  artist: string,
+  tune = false,
+): Promise<Song> {
+  return request<Song>("POST", "/api/songs", {
+    text,
+    artist,
+    ...(tune && { tune }),
+  });
+}
+
+// Gives the song a recording whose tune it should follow; the thread shows what comes of it. Refused with 413 when
+// the file is too large, with 415 when it is not audio, with 400 when it broke off on the way, and with 409 when
+// the song's waiting for it was cancelled meanwhile.
+export async function dropTune(
+  songId: string,
+  file: File,
+  signal?: AbortSignal,
+): Promise<void> {
+  const res = await fetch(`/api/songs/${songId}/tune`, {
+    method: "POST",
+    signal,
+    headers: {
+      Accept: "application/json",
+      "Content-Type": audioType(file),
+      "X-File-Name": encodeURIComponent(file.name),
+    },
+    body: file,
+  });
+  if (!res.ok) throw await failureOf(res);
+}
+
+// Has the song's current tune sung higher or lower than in its file. 409 when the song has none.
+export function setOctaves(songId: string, octaves: number): Promise<Tune> {
+  return request<Tune>("POST", `/api/songs/${songId}/tune/octaves`, {
+    octaves,
+  });
 }
 
 export function getThread(
@@ -365,10 +439,11 @@ export function use(songId: string, what: Use): Promise<Song> {
   return request<Song>("POST", `/api/songs/${songId}/use`, what);
 }
 
-// Stops the answer being written, the song's recordings or its covers: only the one named.
+// Stops the answer being written, the song's recordings, its covers or the listening to its tune: only the one
+// named. Recordings that waited for the tune then start without it.
 export function cancel(
   songId: string,
-  what: "answer" | "recording" | "cover",
+  what: "answer" | "recording" | "cover" | "tune",
 ): Promise<void> {
   return request<void>("POST", `/api/songs/${songId}/cancel`, { what });
 }

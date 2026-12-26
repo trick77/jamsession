@@ -26,7 +26,7 @@ function Part(props: {
   value: string;
   to?: Item;
   warn?: boolean;
-  // Something else in the Stand says the same; on a phone this part makes room.
+  // Something else in the Stand says the same or matters more; on a phone this part makes room.
   tucked?: boolean;
 }) {
   const to = props.to;
@@ -69,7 +69,7 @@ export function Stand() {
       thread.recordings,
       (r) => r.status === "done" || r.takes.some((t) => t.hasAudio),
     );
-  const stale = !active && chosen ? staleness(song, chosen) !== null : false;
+  const stale = !active && chosen ? staleness(thread, chosen) !== null : false;
   let recording = copy.stand.none;
   if (active) recording = copy.stand.recording;
   else if (stale) recording = copy.stand.stale;
@@ -84,6 +84,12 @@ export function Stand() {
   const coverItem = song.coverId
     ? itemFor(thread, "cover", song.coverId)
     : undefined;
+
+  // Most songs have no tune, so its part is there only when there is one.
+  const tune =
+    thread.tunes.find((t) => t.id === song.tuneId) ??
+    findLast(thread.tunes, (t) => t.status === "listening");
+
   let cover = copy.stand.none;
   if (song.coverId) cover = copy.stand.coverChosen;
   else if (making) cover = copy.stand.coverMaking;
@@ -119,10 +125,17 @@ export function Stand() {
         value={style ? copy.version(style) : copy.stand.none}
         to={itemFor(thread, "style", song.styleId)}
       />
+      {tune && (
+        <Part
+          label={copy.tune.what}
+          value={tune.id === song.tuneId ? tune.name : copy.stand.tuneListening}
+          to={itemFor(thread, "tune", tune.id)}
+        />
+      )}
       <Part
         label={copy.cover.what}
         value={cover}
-        tucked={song.coverId !== ""}
+        tucked={song.coverId !== "" || (tune !== undefined && !making)}
         to={coverItem ?? (making && itemFor(thread, "cover", making.id))}
       />
       <Part

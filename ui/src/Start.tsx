@@ -1,7 +1,15 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+} from "react";
 import {
   artists as listArtists,
+  cancel,
   createSong,
+  dropTune,
   ideas as listIdeas,
   listSongs,
   savedSheets,
@@ -16,6 +24,7 @@ import { artistHue, hueOf } from "./hue";
 import { Library } from "./Library";
 import { PlayerBar } from "./player";
 import { Link, songPath, useNavigate } from "./route";
+import { DropTarget, refusalOf, refusedBy, TunePicker } from "./Tune";
 import { useHue } from "./useHue";
 
 type Songs =
@@ -59,7 +68,37 @@ export function Start(props: { artist?: string }) {
   const [whoOpen, setWhoOpen] = useState(false);
   const [creating, setCreating] = useState(false);
   const [failed, setFailed] = useState(false);
+  // The recording whose tune the song is to follow, sent once the song is there.
+  const [tune, setTune] = useState<File | null>(null);
+  // Why a file was not taken.
+  const [refused, setRefused] = useState("");
+  // The song that was started while its tune is not through yet: what is left to do is about this one.
+  const [begun, setBegun] = useState<Song | null>(null);
+  // Gives up what is being sent right now.
+  const sending = useRef<AbortController | null>(null);
   const idea = useRef<HTMLTextAreaElement>(null);
+
+  // Sending a file takes a while; whoever went elsewhere meanwhile is not fetched back.
+  const here = useRef(false);
+  useEffect(() => {
+    here.current = true;
+    return () => {
+      here.current = false;
+    };
+  }, []);
+
+  const hold = useCallback(
+    (file: File) => {
+      // What is being sent stays what it was.
+      if (creating) return;
+      const refusal = refusalOf(file);
+      setRefused(refusal);
+      if (refusal) return;
+      setTune(file);
+      idea.current?.focus();
+    },
+    [creating],
+  );
 
   useEffect(() => {
     const abort = new AbortController();
@@ -125,25 +164,57 @@ export function Start(props: { artist?: string }) {
   const whoKnown = known.find((a) => a.name === who);
   useHue(who ? (whoKnown ? artistHue(whoKnown) : hueOf(who)) : null);
 
-  const begin = async () => {
-    const said = text.trim();
-    if (!said || creating) return;
+  // Runs what starts the song and goes there, or says that it did not work.
+  const go = async (starting: (signal: AbortSignal) => Promise<Song>) => {
+    const abort = new AbortController();
+    sending.current = abort;
     setCreating(true);
     setFailed(false);
+    setRefused("");
     try {
-      const song = await createSong(said, who);
-      navigate(songPath(song.id));
+      const song = await starting(abort.signal);
+      if (here.current && !abort.signal.aborted) navigate(songPath(song.id));
     } catch (err) {
+      // Given up for goOn, which says itself how it went.
+      if (abort.signal.aborted) return;
       console.error(err);
+      setRefused(refusedBy(err).why);
       setFailed(true);
       setCreating(false);
     }
   };
 
+  // The song still waits for the tune it was promised: that ends, whether its file is on the way or stuck.
+  const goOn = (song: Song) => {
+    sending.current?.abort();
+    setTune(null);
+    void go(async () => {
+      await cancel(song.id, "tune");
+      return song;
+    });
+  };
+
+  const begin = () => {
+    const said = text.trim();
+    if (!said || creating) return;
+    if (begun && !tune) {
+      goOn(begun);
+      return;
+    }
+    void go(async (signal) => {
+      const song = begun ?? (await createSong(said, who, tune !== null));
+      if (tune) {
+        setBegun(song);
+        await dropTune(song.id, tune, signal);
+      }
+      return song;
+    });
+  };
+
   const onKeyDown = (e: KeyboardEvent) => {
     if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing) return;
     e.preventDefault();
-    void begin();
+    begin();
   };
 
   const pick = (name: string) => {
@@ -151,6 +222,12 @@ export function Start(props: { artist?: string }) {
     setTyped("");
     setWhoOpen(false);
   };
+
+  const without = begun && tune && (
+    <button type="button" className="ghost" onClick={() => goOn(begun)}>
+      {copy.tune.startWithout}
+    </button>
+  );
 
   return (
     <>
@@ -170,9 +247,23 @@ export function Start(props: { artist?: string }) {
             rows={2}
             placeholder={copy.start.placeholder}
             value={text}
+            // A song that was started keeps its sentence.
+            readOnly={begun !== null}
             onChange={(e) => setText(e.target.value)}
             onKeyDown={onKeyDown}
           />
+          {tune && (
+            <div className="marks">
+              <button
+                type="button"
+                aria-label={copy.tune.remove(tune.name)}
+                disabled={creating}
+                onClick={() => setTune(null)}
+              >
+                ♪ {tune.name}
+              </button>
+            </div>
+          )}
           <div className="ask-row">
             <button
               type="button"
@@ -222,26 +313,37 @@ export function Start(props: { artist?: string }) {
                 />
               </>
             )}
+            <TunePicker className="ghost" disabled={creating} onFile={hold}>
+              {copy.tune.add}
+            </TunePicker>
             <button
               type="button"
               className="send"
               aria-label={copy.start.send}
               disabled={!text.trim() || creating}
-              onClick={() => void begin()}
+              onClick={begin}
             >
               ↑
             </button>
           </div>
+          {creating && tune && (
+            <p className="quiet" role="status">
+              {copy.tune.sending(tune.name)}
+              {without}
+            </p>
+          )}
+          {refused && (
+            <p className="quiet" role="status">
+              {refused}
+            </p>
+          )}
           {failed && (
             <p className="quiet" role="status">
-              {copy.start.createFailed}
-              <button
-                type="button"
-                className="ghost"
-                onClick={() => void begin()}
-              >
+              {begun ? copy.tune.startFailed : copy.start.createFailed}
+              <button type="button" className="ghost" onClick={begin}>
                 {copy.retry}
               </button>
+              {without}
             </p>
           )}
         </div>
@@ -256,6 +358,7 @@ export function Start(props: { artist?: string }) {
                 key={example}
                 type="button"
                 className="chip"
+                disabled={begun !== null}
                 onClick={() => {
                   setText(example);
                   idea.current?.focus();
@@ -274,6 +377,7 @@ export function Start(props: { artist?: string }) {
                 key={sheet.id}
                 type="button"
                 className="chip"
+                disabled={begun !== null}
                 aria-pressed={text.includes(copy.start.inStyle(sheet.name))}
                 onClick={() => {
                   setText((had) => toggleStyle(had, sheet.name));
@@ -323,6 +427,7 @@ export function Start(props: { artist?: string }) {
           <PlayerBar />
         </div>
       </div>
+      <DropTarget onFile={hold} />
     </>
   );
 }
