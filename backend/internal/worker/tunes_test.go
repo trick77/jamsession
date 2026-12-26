@@ -2,6 +2,7 @@ package worker
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http"
@@ -136,6 +137,48 @@ func TestTunesRefusals(t *testing.T) {
 			t.Error("too long: it was transcribed all the same")
 		}
 		g.clean(name)
+	}
+}
+
+// TestTunesScoreThatFits: a score is taken only when every recording can follow it, in each octave and beside the
+// longest text the app sends.
+func TestTunesScoreThatFits(t *testing.T) {
+	// Low notes: two octaves down each has three bytes instead of one.
+	dense := func(notes int) string { return "X:1\nM:4/4\nK:C\n" + strings.Repeat("C", notes) + "|" }
+	most := (workerapi.MaxScoreBytes - scoreBytes(dense(0))) / 3
+
+	g := tuneRig(t, nil)
+	g.music.abc = dense(most + 1)
+	if len(g.music.abc) > workerapi.MaxScoreBytes/2 {
+		t.Fatal("the score is too large as it is, not only once moved")
+	}
+	if got := g.tune("a song"); got.status != workerapi.StatusNoTune || !strings.Contains(errorOf(t, got.raw), "the score has") {
+		t.Errorf("too dense: %d %.100s, want %d", got.status, got.raw, workerapi.StatusNoTune)
+	}
+	g.clean("too dense")
+
+	g.music.abc = dense(most)
+	got := g.tune("a song")
+	if got.status != 200 {
+		t.Fatalf("at the limit: %d %s", got.status, got.raw)
+	}
+	g.music.nextIDs = []string{idB}
+	req := workerapi.RecordRequest{
+		// The characters JSON makes the most of.
+		Caption: strings.Repeat("&", 600), Lyrics: strings.Repeat("<", workerapi.MaxText-600),
+		Seconds: workerapi.MaxTuneSeconds, BPM: 220, Keyscale: "B♭ major", Beats: 4, Language: "deu",
+		Score: mustJSON[workerapi.Tune](t, got.raw).Score, Octaves: -workerapi.MaxOctaves,
+		Seed: 1<<53 - 1, Count: 8, Key: strings.Repeat("k", 65),
+	}
+	if status, raw, _ := g.do(http.MethodPost, workerapi.PathTakes, req); status != 200 {
+		t.Fatalf("a recording after it: %d %s", status, raw)
+	}
+	sent, err := json.Marshal(g.music.created[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sent) > workerapi.MaxRequestBytes {
+		t.Errorf("the service was sent %d bytes, it takes %d", len(sent), workerapi.MaxRequestBytes)
 	}
 }
 

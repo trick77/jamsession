@@ -1,6 +1,7 @@
 package worker
 
 import (
+	"encoding/json"
 	"math"
 	"regexp"
 	"strconv"
@@ -82,6 +83,17 @@ func toFollow(abc string, octaves int) string {
 		}
 		return m[4] + strings.ToUpper(m[5]) + strings.Repeat(",", -height)
 	})
+}
+
+// scoreBytes is the most room the score takes in a request: as the app sends it, or as the service gets it. A
+// note has a mark for each octave away from the middle, so a score is longest moved as far as it goes.
+func scoreBytes(abc string) int {
+	most := 0
+	for _, s := range []string{abc, toFollow(abc, workerapi.MaxOctaves), toFollow(abc, -workerapi.MaxOctaves)} {
+		raw, _ := json.Marshal(s) // a string always encodes
+		most = max(most, len(raw))
+	}
+	return most
 }
 
 // voice is a V: field: a name and what else it says ("clef=treble name=…").

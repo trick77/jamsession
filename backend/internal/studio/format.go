@@ -10,13 +10,15 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/trick77/jamsession/backend/internal/workerapi"
 )
 
 // What a model answers has no guaranteed shape, whatever the prompt says. Everything here turns an answer into
 // something the music model reads the way it was meant, or says why it cannot.
 
 // Limit is the most characters the music model takes: the caption and the lyrics together.
-const Limit = 4096
+const Limit = workerapi.MaxText
 
 const (
 	// captionMax keeps a caption from eating the room the lyrics need; the model's own examples end near 600.

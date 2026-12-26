@@ -19,7 +19,7 @@ import (
 const maxTakes = 1024
 
 // textLimit is the service's limit for description and lyrics together, in characters.
-const textLimit = 4096
+const textLimit = workerapi.MaxText
 
 // sampleRate is the service's, fixed: an audio event counts samples at it.
 const sampleRate = 48000
@@ -60,7 +60,7 @@ func final(status string) bool {
 
 func (s *Server) record(w http.ResponseWriter, r *http.Request) {
 	var req workerapi.RecordRequest
-	if !httpx.DecodeJSON(w, r, &req, 64<<10) { // the service's own limit for a request
+	if !httpx.DecodeJSON(w, r, &req, workerapi.MaxRequestBytes) { // more than that the service would refuse
 		return
 	}
 	if req.Count == 0 {

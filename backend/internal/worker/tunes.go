@@ -235,6 +235,9 @@ func (s *Server) transcribe(ctx context.Context, left <-chan struct{}, audio, co
 	if !hasNotes(abc) {
 		return workerapi.Tune{}, &noTuneError{"no melody in the recording"}
 	}
+	if n := scoreBytes(abc); n > workerapi.MaxScoreBytes {
+		return workerapi.Tune{}, &noTuneError{fmt.Sprintf("the score has %d bytes, %d is the most", n, workerapi.MaxScoreBytes)}
+	}
 	out := readScore(abc)
 	out.Seconds = seconds
 	return out, nil

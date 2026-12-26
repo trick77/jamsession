@@ -35,8 +35,9 @@ const (
 	StatusNoTunes = http.StatusNotImplemented
 	// StatusTuneTooLarge says the file has more than MaxTuneBytes.
 	StatusTuneTooLarge = http.StatusRequestEntityTooLarge
-	// StatusNoTune says nothing can follow this file: not audio, longer than MaxTuneSeconds, or without a melody to
-	// write down. The Error body says which, for the log.
+	// StatusNoTune says nothing can follow this file: not audio, longer than MaxTuneSeconds, without a melody to
+	// write down, or with one so dense that its score has more than MaxScoreBytes: every recording after it would be
+	// refused for its size. The Error body says which, for the log.
 	StatusNoTune = http.StatusUnprocessableEntity
 )
 
@@ -48,12 +49,24 @@ const (
 	MaxTuneBytes = 100 << 20
 )
 
+// What fits into one RecordRequest.
+const (
+	// MaxText is the most characters the music service takes for Caption and Lyrics together.
+	MaxText = 4096
+	// MaxRequestBytes is the largest JSON request the music service takes.
+	MaxRequestBytes = 64000
+	// MaxScoreBytes is the largest score a recording can follow, as a JSON string and in every octave: what
+	// MaxRequestBytes leaves beside the largest text, at 6 bytes for each character (JSON may write one as \u003c), and
+	// 1 KiB for the other fields. 38,400 bytes; a song of four minutes has a score of about 3,100.
+	MaxScoreBytes = MaxRequestBytes - 6*MaxText - 1<<10
+)
+
 // MaxOctaves is how far RecordRequest.Octaves goes, up and down.
 const MaxOctaves = 2
 
 // Tune is what the listening found in a recording. A field the score does not give is zero.
 type Tune struct {
-	// Score is the song in ABC notation, as RecordRequest.Score takes it; never empty.
+	// Score is the song in ABC notation, as RecordRequest.Score takes it; never empty, never above MaxScoreBytes.
 	Score string `json:"score"`
 	BPM   int    `json:"bpm,omitempty"`
 	// Keyscale as in RecordRequest.
