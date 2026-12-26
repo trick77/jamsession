@@ -69,7 +69,7 @@ function Listening({ item, tune }: { item: Item; tune: Tune }) {
         <button
           type="button"
           className="ghost"
-          onClick={() => act(() => cancel(thread.song.id, "tune"))}
+          onClick={() => act(() => cancel(thread.song.id, "tune", tune.id))}
         >
           {copy.tune.stop}
         </button>

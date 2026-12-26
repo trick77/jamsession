@@ -68,8 +68,8 @@ once they were looked up. Asked for again, in whatever spelling, the kept refere
   3"); then the user says what should happen to it. After each step at most three suggestions to tap.
 - **Drop a tune.** An audio file dropped anywhere on Start or on a song, or picked with "Add a tune", becomes the song's
   tune once the app has listened to it, also in the place of another: recordings follow its melody in the song's own
-  style. The lyrics are the song's own. A new song's first recording waits for its tune; "Go on without it" and "Stop"
-  end the waiting.
+  style, and is as long as the tune. The lyrics are the song's own. A new song's first recording waits for its tune;
+  "Go on without it" ends the waiting, "Stop" on a tune's card stops the listening to that one only.
 - **Consequences show.** Lyrics or style change → the take reads "no longer matches the lyrics" and offers "Record
   again"; so does a take that does not follow the tune, follows another one or one taken off, or sings it higher or
   lower than it is set. Title changes → the cover offers "Update the title".

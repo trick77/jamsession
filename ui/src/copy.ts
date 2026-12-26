@@ -226,7 +226,7 @@ export const copy = {
     listening: "Listening to the tune…",
     listeningNote: "You can leave the page, nothing gets lost.",
     heldUp:
-      "The recording waits for it. Stop, and it is recorded without the tune.",
+      "The recording waits for it. Stop, and it is recorded without this tune.",
     away: "The Mac is asleep, it listens as soon as it wakes. You can leave the page, nothing gets lost.",
     loading: "The Mac is getting ready and listens in a moment.",
     stop: "Stop",

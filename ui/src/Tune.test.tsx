@@ -259,8 +259,10 @@ test("Tune card, listening: what waits for it says so, and it can be stopped", a
   expect(
     await screen.findByText('Stopped listening to "Moonlight.mp3".'),
   ).toBeInTheDocument();
+  // This one only: another tune may be listened to as well.
   expect(callsTo(calls, "POST", "/api/songs/s1/cancel")[0].body).toEqual({
     what: "tune",
+    tuneId: "tu1",
   });
   expect(
     within(await stand()).queryByRole("button", { name: /Tune/ }),

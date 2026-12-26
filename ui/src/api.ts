@@ -439,13 +439,15 @@ export function use(songId: string, what: Use): Promise<Song> {
   return request<Song>("POST", `/api/songs/${songId}/use`, what);
 }
 
-// Stops the answer being written, the song's recordings, its covers or the listening to its tune: only the one
-// named. Recordings that waited for the tune then start without it.
+// Stops the answer being written, the song's recordings, its covers or the listening to its tunes: only the one
+// named. With a tuneId only that tune, without one also the file the song still waits for. Recordings that waited
+// for the tune then follow the song's current one, or none.
 export function cancel(
   songId: string,
   what: "answer" | "recording" | "cover" | "tune",
+  tuneId?: string,
 ): Promise<void> {
-  return request<void>("POST", `/api/songs/${songId}/cancel`, { what });
+  return request<void>("POST", `/api/songs/${songId}/cancel`, { what, tuneId });
 }
 
 export function artists(signal?: AbortSignal): Promise<Artist[]> {
