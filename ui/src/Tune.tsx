@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ApiError } from "./api";
 import { audioType, MAX_TUNE_BYTES } from "./audio";
 import { copy } from "./copy";
@@ -35,7 +35,8 @@ const holdsFiles = (e: DragEvent) =>
 export function DropTarget({ onFile }: { onFile(file: File): void }) {
   const [over, setOver] = useState(false);
 
-  useEffect(() => {
+  // Before the page is painted: a file dropped in between would be opened by the browser.
+  useLayoutEffect(() => {
     const enter = (e: DragEvent) => {
       if (holdsFiles(e)) setOver(true);
     };
