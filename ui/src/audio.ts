@@ -1,7 +1,7 @@
 // The largest file the server takes for a tune.
 export const MAX_TUNE_BYTES = 100 * 1024 * 1024;
 
-// Not every system tells the browser what a file is; then its name does.
+// What the browser says of a file is not always that it is audio; then its name does. The server's own list.
 const TYPES: Record<string, string> = {
   aac: "audio/aac",
   aif: "audio/aiff",
@@ -21,8 +21,8 @@ const TYPES: Record<string, string> = {
 // The file's audio type; empty when it is not audio.
 export function audioType(file: File): string {
   if (file.type.startsWith("audio/")) return file.type;
-  // A type that says something else counts, except the one for "some bytes".
-  if (file.type && file.type !== "application/octet-stream") return "";
+  // Whatever else the type says: browsers call an MP4 or WebM a video also when it holds nothing but sound, and the
+  // server goes by the ending too.
   const ending = /\.([^.]+)$/.exec(file.name)?.[1].toLowerCase() ?? "";
   return TYPES[ending] ?? "";
 }

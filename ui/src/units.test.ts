@@ -276,14 +276,17 @@ test("a tune's length and feel read in plain words, what is not known is left ou
   expect(feel({ seconds: 0, bpm: 0, keyscale: "" })).toBe("");
 });
 
-test("a file is audio by its type, or by its name where the type says nothing", () => {
+test("a file is audio by its type, or else by its name", () => {
   const type = (name: string, given = "") =>
     audioType(new File(["x"], name, { type: given }));
   expect(type("a.mp3", "audio/mpeg")).toBe("audio/mpeg");
   expect(type("a", "audio/x-m4a")).toBe("audio/x-m4a");
   expect(type("My Song.FLAC")).toBe("audio/flac");
   expect(type("a.wav", "application/octet-stream")).toBe("audio/wav");
-  expect(type("a.mp3", "text/plain")).toBe("");
+  expect(type("a.mp4", "video/mp4")).toBe("audio/mp4");
+  expect(type("a.webm", "video/webm")).toBe("audio/webm");
+  expect(type("a.ogg", "application/ogg")).toBe("audio/ogg");
+  expect(type("a.mov", "video/quicktime")).toBe("");
   expect(type("a.pdf")).toBe("");
   expect(type("folder")).toBe("");
 });
