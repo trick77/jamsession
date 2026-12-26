@@ -172,7 +172,8 @@ type RecordRequest struct {
 	// Score is what the takes follow, in ABC notation: the melody comes from it, the chords are chosen anew (the
 	// worker strips the chord names). Empty leaves the melody to the music model. With a Score the worker leaves out
 	// BPM, Keyscale and Beats: the score has its own, and a value beside it would win. Seconds still counts, up to
-	// MaxTuneSeconds; without it the music model picks a length of its own, not the score's.
+	// MaxTuneSeconds, and the app sends the tune's own: a shorter one ends the take in the middle of the melody, and
+	// without one the music model picks a length of its own, not the score's.
 	Score string `json:"score,omitempty"`
 	// Octaves moves the score's vocal line by whole octaves, -MaxOctaves to MaxOctaves; 0 leaves it. The worker moves
 	// the notes itself: not every music model can. It means nothing without a Score.

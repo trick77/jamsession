@@ -806,8 +806,9 @@ func (q *Queue) request(ctx context.Context, rec store.Recording, count int) (wo
 			return workerapi.RecordRequest{}, err
 		}
 		req.Score, req.Octaves = tune.Score, rec.TuneOctaves
-		if req.Seconds == 0 {
-			// Left open, the music model picks a length of its own, not the tune's.
+		if tune.Seconds > 0 {
+			// Whatever the style names: a shorter take stops in the middle of the melody, and the lyrics were written
+			// for all of it. Left open, the music model picks a length of its own.
 			req.Seconds = min(int(math.Ceil(tune.Seconds)), workerapi.MaxTuneSeconds)
 		}
 	}

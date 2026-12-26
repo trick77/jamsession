@@ -210,7 +210,7 @@ func TestListen_ToRecording(t *testing.T) {
 	r.w.finish("w2", "audio")
 	r.waitStatus(waits, store.RecordingDone)
 
-	// Moved, the next one is sung higher; a length the style names stays.
+	// Moved, the next one is sung higher; it is as long as the tune, whatever length the style names.
 	if err := r.st.SetTuneOctaves(t.Context(), r.song.ID, id, 1); err != nil {
 		t.Fatal(err)
 	}
@@ -221,8 +221,8 @@ func TestListen_ToRecording(t *testing.T) {
 	r.style = long
 	next := r.record(1)
 	r.waitSent(next)
-	if req := r.w.request(2); req.Score != "X:1" || req.Octaves != 1 || req.Seconds != 90 {
-		t.Errorf("recorded with %+v", req)
+	if req := r.w.request(2); req.Score != "X:1" || req.Octaves != 1 || req.Seconds != 201 {
+		t.Errorf("recorded with %+v, want the tune's length", req)
 	}
 	if got := r.recording(next); got.TuneOctaves != 1 {
 		t.Errorf("octaves kept with the recording: %d, want 1", got.TuneOctaves)
