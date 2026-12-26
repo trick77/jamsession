@@ -179,9 +179,11 @@
     color: var(--color-faint);
     font-size: 12px;
   }
-  /* A file's name can be long. */
   .part > span {
     display: block;
+  }
+  /* A tune's name is a file's and can be long; the other values are ours and are read whole. */
+  .part.named > span {
     max-width: 5.5em;
     overflow: hidden;
     text-overflow: ellipsis;

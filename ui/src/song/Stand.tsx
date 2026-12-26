@@ -28,11 +28,14 @@ function Part(props: {
   warn?: boolean;
   // Something else in the Stand says the same or matters more; on a phone this part makes room.
   tucked?: boolean;
+  // The value is a file's name, cut where it gets long.
+  named?: boolean;
 }) {
   const to = props.to;
   const classes = ["part"];
   if (props.warn) classes.push("warn");
   if (props.tucked) classes.push("tucked");
+  if (props.named) classes.push("named");
   return (
     <button
       type="button"
@@ -129,6 +132,7 @@ export function Stand() {
         <Part
           label={copy.tune.what}
           value={tune.id === song.tuneId ? tune.name : copy.stand.tuneListening}
+          named={tune.id === song.tuneId}
           to={itemFor(thread, "tune", tune.id)}
         />
       )}

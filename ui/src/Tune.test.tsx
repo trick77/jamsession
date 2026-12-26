@@ -183,7 +183,19 @@ test("song: a file that broke off, or came after its waiting was cancelled, says
   expect(callsTo(calls, "POST", "/api/songs/s1/tune")).toHaveLength(2);
 });
 
-test("song: a dropped recording is sent at once; the server's refusal reads in plain words", async () => {
+test("song: a file dropped the moment the page is there is not lost", async () => {
+  const calls = open(thread(), { "POST /api/songs/s1/tune": accepted });
+  const shown = new MutationObserver(() => {
+    if (!document.querySelector(".stand")) return;
+    shown.disconnect();
+    fireEvent.drop(document.body, dragged(MP3));
+  });
+  shown.observe(document.body, { childList: true, subtree: true });
+  await stand();
+  expect(callsTo(calls, "POST", "/api/songs/s1/tune")).toHaveLength(1);
+});
+
+test("song: a dropped recording is sent at once;the server's refusal reads in plain words", async () => {
   vi.spyOn(console, "error").mockImplementation(() => {});
   const held = thread();
   let answer: () => Response | Promise<Response> = () => {
@@ -307,10 +319,13 @@ test("Tune card, ready: plain words on the card, a musician's under Details, sun
   ).toBeInTheDocument();
   expect(within(first).getByText("Current")).toBeInTheDocument();
   expect(screen.queryByText(/BPM/)).not.toBeInTheDocument();
-  // The top of the song names it and leads to its card.
-  fireEvent.click(
-    within(await stand()).getByRole("button", { name: /Moonlight/ }),
-  );
+  // The top of the song names it and leads to its card. Only a file's name is cut there where it gets long.
+  const named = within(await stand()).getByRole("button", {
+    name: /Moonlight/,
+  });
+  expect((await stand()).querySelectorAll(".part.named")).toHaveLength(1);
+  expect(named).toHaveClass("named");
+  fireEvent.click(named);
   expect(first).toHaveClass("flash");
 
   fireEvent.click(within(first).getByRole("button", { name: "Details" }));
