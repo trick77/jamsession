@@ -76,6 +76,9 @@ func (s *Server) record(w http.ResponseWriter, r *http.Request) {
 	case req.Seconds < 0 || req.BPM < 0 || req.Beats < 0 || req.Seed < 0:
 		httpx.WriteError(w, http.StatusBadRequest, "seconds, bpm, beats and seed must not be negative")
 		return
+	case req.Octaves < -workerapi.MaxOctaves || req.Octaves > workerapi.MaxOctaves:
+		httpx.WriteError(w, http.StatusBadRequest, "octaves must be -2 to 2")
+		return
 	}
 	s.once(w, r, req.Key, func() (workerapi.RecordResponse, error) { return s.start(r.Context(), req) })
 }
@@ -197,6 +200,11 @@ func (s *Server) start(ctx context.Context, req workerapi.RecordRequest) (worker
 	in := newSong{
 		Caption: req.Caption, Lyrics: req.Lyrics, Duration: req.Seconds, BPM: req.BPM, Keyscale: req.Keyscale,
 		Timesignature: req.Beats, Language: req.Language, Seed: req.Seed, Batch: req.Count,
+	}
+	if strings.TrimSpace(req.Score) != "" {
+		in.Score, in.YuE2Plan = toFollow(req.Score, req.Octaves), "melody"
+		in.BPM, in.Keyscale, in.Timesignature = 0, "", 0
+		in.Duration = min(in.Duration, workerapi.MaxTuneSeconds)
 	}
 	made, err := s.music.create(ctx, in)
 	if wantsWords(err) {

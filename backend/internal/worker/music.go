@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -75,10 +76,15 @@ func (m *music) do(ctx context.Context, c *http.Client, method, path string, in 
 	if in != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	resp, err := c.Do(req) // #nosec G704 -- as above
+	return m.send(c, req)
+}
+
+// send does the exchange; any reply but a success is an upstreamError.
+func (m *music) send(c *http.Client, req *http.Request) (*http.Response, error) {
+	resp, err := c.Do(req) // #nosec G704 -- the configured music service
 	if err != nil {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
+		if err := req.Context().Err(); err != nil {
+			return nil, err
 		}
 		return nil, &upstreamError{msg: "no answer"} // never err's text: it repeats the address
 	}
@@ -96,10 +102,15 @@ func (m *music) call(ctx context.Context, method, path string, in, out any) erro
 		return err
 	}
 	defer func() { _ = resp.Body.Close() }()
+	return read(ctx, resp.Body, out)
+}
+
+// read parses a success's body into out, nil for a reply nobody needs. The caller closes the body.
+func read(ctx context.Context, body io.Reader, out any) error {
 	if out == nil {
 		return nil
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 16<<20)).Decode(out); err != nil {
+	if err := json.NewDecoder(io.LimitReader(body, 16<<20)).Decode(out); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -142,6 +153,11 @@ type newSong struct {
 	Language      string `json:"language,omitempty"`
 	Seed          int64  `json:"seed,omitempty"`
 	Batch         int    `json:"batch,omitempty"`
+	// Score is ABC notation to follow. Tempo, key and metre are then left out: the service takes them from the score,
+	// but a value given beside it wins and contradicts what is sung.
+	Score string `json:"score,omitempty"`
+	// YuE2Plan is what YuE2 takes from a score; the other models ignore the field.
+	YuE2Plan string `json:"yue2_cot,omitempty"`
 }
 
 // song is the service's song object.
@@ -210,6 +226,77 @@ func (m *music) file(ctx context.Context, path string) (io.ReadCloser, error) {
 		return nil, err
 	}
 	return resp.Body, nil
+}
+
+// transcribes says whether the service's transcriber (SheetSage2) is set up. The service starts it to find out.
+func (m *music) transcribes(ctx context.Context) (bool, error) {
+	var out struct {
+		Ready bool `json:"ready"`
+	}
+	err := m.call(ctx, http.MethodGet, "/api/cover", nil, &out)
+	return out.Ready, err
+}
+
+// upload adds the audio file at path to the service's library and returns the new song's id.
+func (m *music) upload(ctx context.Context, path, contentType string) (string, error) {
+	f, err := os.Open(path) // #nosec G304 -- a temp file made by the worker
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = f.Close() }()
+	st, err := f.Stat()
+	if err != nil {
+		return "", err
+	}
+	// A plain reader, not the file itself: Go would send that with sendfile, which a macOS sandbox refuses.
+	body := struct{ io.Reader }{f}
+	// #nosec G704 -- the configured music service
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, m.base+"/api/library/upload", body)
+	if err != nil {
+		return "", err
+	}
+	req.ContentLength = st.Size()
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
+	}
+	req.Header.Set("X-Filename", "tune") // the song's title there when the file has no tags
+	resp, err := m.send(m.files, req)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	var out song
+	if err := read(ctx, resp.Body, &out); err != nil {
+		return "", err
+	}
+	if !takeID.MatchString(out.ID) {
+		return "", &upstreamError{status: http.StatusBadGateway, msg: "unreadable reply"}
+	}
+	return out.ID, nil
+}
+
+// score has the service transcribe a song of its library. It answers when it is done, after minutes: only ctx bounds
+// the call.
+func (m *music) score(ctx context.Context, id string) (string, error) {
+	resp, err := m.do(ctx, m.files, http.MethodPost, "/api/sessions/"+id+"/score", struct{}{})
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	var out struct {
+		ABC string `json:"abc"`
+	}
+	err = read(ctx, resp.Body, &out)
+	return out.ABC, err
+}
+
+// remove deletes a song from the service's library.
+func (m *music) remove(ctx context.Context, id string) error {
+	in := struct {
+		Action string `json:"action"`
+		ID     string `json:"id"`
+	}{"delete_song", id}
+	return m.call(ctx, http.MethodPost, "/api/library", in, nil)
 }
 
 // retake starts a new song that keeps the first seconds of id. The service takes no retake without a seed.

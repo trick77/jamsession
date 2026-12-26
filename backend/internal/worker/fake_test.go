@@ -61,6 +61,41 @@ type fakeMusic struct {
 	// retakes are the bodies of the retake calls, each with the song it named under "of".
 	retakes     []map[string]any
 	retakeReply func(n int) (int, any) // nil, or a status of 0 for the n-th call: start the next of nextIDs
+	// The transcriber: whether it is set up, the uploads' bytes with their headers, the length an upload has, the
+	// answer to a score call (nil: abc), and the songs deleted.
+	transcriber   bool
+	uploads       []upload
+	uploadReply   func() (int, any) // nil: add the song idA
+	uploadSeconds float64
+	abc           string
+	scoreReply    func() (int, any)
+	deleted       []string
+	// scoreGate, when set, holds every score call until it closes; scoreEntered gets a value per call that waits.
+	scoreGate    chan struct{}
+	scoreEntered chan struct{}
+}
+
+type upload struct{ body, contentType, name string }
+
+// gateScore is gateCreate for the score calls.
+func (f *fakeMusic) gateScore() (open func()) {
+	gate := make(chan struct{})
+	f.mu.Lock()
+	f.scoreGate, f.scoreEntered = gate, make(chan struct{}, 16)
+	f.mu.Unlock()
+	open = sync.OnceFunc(func() { close(gate) })
+	f.t.Cleanup(open)
+	return open
+}
+
+// library is the ids uploaded and not deleted, and how many were deleted.
+func (f *fakeMusic) library() (left []string, deleted int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for id := range f.songs {
+		left = append(left, id)
+	}
+	return left, len(f.deleted)
 }
 
 func (f *fakeMusic) retaken() []map[string]any {
@@ -143,6 +178,42 @@ func (f *fakeMusic) serve(w http.ResponseWriter, r *http.Request) {
 		v := f.config
 		f.mu.Unlock()
 		reply(w, 200, v)
+	case r.URL.Path == "/api/cover":
+		v := map[string]any{"ready": f.transcriber}
+		f.mu.Unlock()
+		reply(w, 200, v)
+	case r.URL.Path == "/api/library/upload" && r.Method == http.MethodPost:
+		f.mu.Unlock()
+		body, _ := io.ReadAll(r.Body)
+		f.mu.Lock()
+		f.uploads = append(f.uploads, upload{string(body), r.Header.Get("Content-Type"), r.Header.Get("X-Filename")})
+		if f.uploadReply != nil {
+			status, v := f.uploadReply()
+			f.mu.Unlock()
+			reply(w, status, v)
+			return
+		}
+		samples := int(f.uploadSeconds * sampleRate)
+		f.songs[idA] = &fakeSong{status: "complete", events: []map[string]any{
+			ev(1, "audio", map[string]any{"start": 0, "end": samples, "sample_rate": sampleRate}),
+			ev(2, "status", map[string]any{"status": "complete", "samples": samples}),
+		}}
+		f.mu.Unlock()
+		reply(w, 200, map[string]any{"id": idA, "status": "complete", "options": map[string]any{"seed": 5}})
+	case r.URL.Path == "/api/library" && r.Method == http.MethodPost:
+		var body map[string]string
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		known := body["action"] == "delete_song" && f.songs[body["id"]] != nil
+		if known {
+			delete(f.songs, body["id"])
+			f.deleted = append(f.deleted, body["id"])
+		}
+		f.mu.Unlock()
+		if !known {
+			reply(w, 400, map[string]any{"error": "'" + body["id"] + "'"})
+			return
+		}
+		reply(w, 200, map[string]any{"workspaces": []any{}, "playlists": []any{}})
 	case r.URL.Path == "/api/sessions" && r.Method == http.MethodPost:
 		f.create(w, r)
 	case len(parts) >= 3 && parts[0] == "api" && parts[1] == "sessions":
@@ -244,6 +315,20 @@ func (f *fakeMusic) session(w http.ResponseWriter, r *http.Request, id, rest str
 		}
 		w.Header().Set("Content-Type", "audio/flac")
 		_, _ = w.Write(data)
+	case "score":
+		gate, abc, answer := f.scoreGate, f.abc, f.scoreReply
+		f.mu.Unlock()
+		if gate != nil {
+			// The service transcribes to the end, whether the caller still listens or not.
+			f.scoreEntered <- struct{}{}
+			<-gate
+		}
+		if answer != nil {
+			status, v := answer()
+			reply(w, status, v)
+			return
+		}
+		reply(w, 200, map[string]any{"abc": abc, "source": "sheetsage2", "seconds": 30.0})
 	case "retake":
 		var body map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&body)
