@@ -10,7 +10,17 @@
 //	DELETE /api/songs/{id}                 → 204
 //	POST   /api/songs/{id}/messages        Message → 202; the answer arrives in the thread
 //	POST   /api/songs/{id}/use             Use → store.Song
-//	POST   /api/songs/{id}/cancel          Cancel → 204; stops the answer, the song's recordings or its covers
+//	POST   /api/songs/{id}/tune            an audio file's bytes → store.Tune (202); a recording of an existing song
+//	                                       whose melody new recordings follow. Its name comes in the header
+//	                                       X-File-Name, encoded as in a URL (encodeURIComponent). The tune's card
+//	                                       appears in the thread, the listening happens in the background; 413 for
+//	                                       a file above workerapi.MaxTuneBytes, 415 for one that is not audio, 409
+//	                                       for one still arriving when its waiting was cancelled (NewSong.Tune), 400
+//	                                       for one that broke off
+//	POST   /api/songs/{id}/tune/octaves    Octaves → store.Tune; moves the sung line of the song's current tune, for
+//	                                       recordings that start from now on; 409 when the song has none
+//	POST   /api/songs/{id}/cancel          Cancel → 204; stops the answer, the song's recordings, its covers, or the
+//	                                       listening to one of its tunes or to all of them
 //	GET    /api/songs/{id}/events          server-sent events: "changed" whenever the thread should be read again
 //	POST   /api/takes/{id}/rating          Rating → 204
 //	GET    /api/takes/{id}/audio           the take's MP3, with Range support
@@ -33,7 +43,11 @@ package api
 import (
 	"context"
 	"errors"
+	"io"
 )
+
+// HeaderFileName carries the name of a dropped file, encoded as in a URL: a header takes no umlauts.
+const HeaderFileName = "X-File-Name"
 
 // What a Recorder turns a retake down with; the caller says so instead of failing.
 var (
@@ -50,6 +64,10 @@ type NewSong struct {
 	Text string `json:"text"`
 	// Artist is the name the song goes under; empty for none yet.
 	Artist string `json:"artist"`
+	// Tune says that a tune is dropped on the song right after it is made (POST /api/songs/{id}/tune): the first
+	// recording waits for that file, and then for the listening, instead of starting at once. A file that never
+	// comes must not hold the recording back for good.
+	Tune bool `json:"tune,omitempty"`
 }
 
 // Message is something the user says in a song's thread.
@@ -84,13 +102,28 @@ type Use struct {
 	StyleID  string `json:"styleId,omitempty"`
 	TakeID   string `json:"takeId,omitempty"`
 	CoverID  string `json:"coverId,omitempty"`
-	Title    string `json:"title,omitempty"`
+	// TuneID is a tune that is ready; any other is 404.
+	TuneID string `json:"tuneId,omitempty"`
+	// NoTune takes the current tune off the song: {"noTune": true}. An empty tuneId says nothing, like every other
+	// empty field here.
+	NoTune bool   `json:"noTune,omitempty"`
+	Title  string `json:"title,omitempty"`
+}
+
+// Octaves moves the sung line of the song's current tune by whole octaves, -2 to 2; 0 puts it back where the dropped
+// recording has it. Not a field of Use: it takes no version over, and its 0 says something.
+type Octaves struct {
+	Octaves int `json:"octaves"`
 }
 
 // Cancel names what to stop: each button stops only what its label says.
 type Cancel struct {
-	// What is CancelAnswer, CancelRecording or CancelCover.
+	// What is CancelAnswer, CancelRecording, CancelCover or CancelTune.
 	What string `json:"what"`
+	// TuneID, only with CancelTune, stops the listening to that one tune: {"what": "tune", "tuneId": "…"}. One no
+	// longer listened to is stopped already: 204. Left out, it means every tune of the song still listened to, and the
+	// file expected from NewSong.Tune too, which has no id yet.
+	TuneID string `json:"tuneId,omitempty"`
 }
 
 // What a Cancel stops.
@@ -98,6 +131,7 @@ const (
 	CancelAnswer    = "answer"
 	CancelRecording = "recording"
 	CancelCover     = "cover"
+	CancelTune      = "tune"
 )
 
 // ArtistChange says in the user's words what should change about an artist ("klingt rauer, mehr Gitarre").
@@ -131,6 +165,8 @@ type Status struct {
 	Model string `json:"model"`
 	// Waiting counts the recordings queued or running.
 	Waiting int `json:"waiting"`
+	// Tunes says that the worker can listen to a tune; false while away.
+	Tunes bool `json:"tunes"`
 }
 
 // Worker states.
@@ -157,7 +193,10 @@ type Talker interface {
 // Recorder is the recording queue.
 type Recorder interface {
 	// Record queues takes of the song from those versions and returns the recording's id. count is the number of
-	// variants; it adds the recording's card to the thread itself.
+	// variants; it adds the recording's card to the thread itself. The takes follow the song's current tune if it
+	// has one, which is always ready; they are then as long as the tune, whatever length the style names. A song
+	// without one whose dropped tune is still listened to: the recording waits for that tune and follows it. When the
+	// listening fails or is cancelled it follows the tune the song has by then, or none.
 	Record(ctx context.Context, songID, lyricsID, styleID string, count int) (string, error)
 	// Retake queues takes that keep the first seconds of that take and record the rest again, from the versions
 	// the take was recorded from, and returns the new recording's id. It adds the recording's card itself.
@@ -189,6 +228,41 @@ type Painter interface {
 	Paint(ctx context.Context, songID string, req CoverRequest) (string, error)
 	// Cancel stops the song's queued and running covers.
 	Cancel(ctx context.Context, songID string) error
+}
+
+// What a Listener turns a dropped file down with.
+var (
+	// ErrNotAudio is a dropped file that is no audio, by its type and its name.
+	ErrNotAudio = errors.New("not an audio file")
+	// ErrDropCancelled is an expected file that arrived after Cancel had ended the waiting for it.
+	ErrDropCancelled = errors.New("the song goes on without the file")
+)
+
+// Listener listens to tunes in the background, one at a time: it has the worker write down the melody of a recording
+// that was dropped on a song.
+type Listener interface {
+	// Listen keeps the file until the worker has heard it, adds the tune's card to the thread and returns the tune's
+	// id. name is the file's name as dropped, mime its type, which may be empty. It reads the file to its end before
+	// it returns; an error of the reader comes back as it is, ErrNotAudio is its own refusal.
+	//
+	// When the listening ends the tune becomes the song's current one, also in the place of another: the newest drop
+	// takes over. The recordings that waited for it start; after a listening that failed they follow the song's
+	// current tune, or none when it has none, and a note in the thread says why it failed. A Mac that is away or busy
+	// only makes it last longer. The file is removed however it ends.
+	Listen(ctx context.Context, songID, name string, file io.Reader, mime string) (tuneID string, err error)
+	// Cancel stops the listening to the song's tune of that id and removes its file; none by that id still listened to
+	// is no error. The tune reads as cancelled, and the recordings that waited for it start as after a listening that
+	// failed. An empty tuneID stops the listening to all of the song's tunes, and a file that is expected is not waited
+	// for any more.
+	Cancel(ctx context.Context, songID, tuneID string) error
+	// Expect says that a file is about to be dropped on the song (NewSong.Tune): until Listen has taken it, Await
+	// waits for it. An upload that does not begin within a minute is no longer expected.
+	Expect(songID string)
+	// Expected reports whether a file is expected and not taken yet.
+	Expected(songID string) bool
+	// Await returns once no file is expected for the song any more: its tune is stored, so that Record waits for the
+	// listening, or it was refused or never came. At once when none is expected; an error is ctx's own.
+	Await(ctx context.Context, songID string) error
 }
 
 // Artists rewrites an artist's profile from what the user says about it.
@@ -250,6 +324,10 @@ func CoverName(coverID, ext string) string { return "covers/" + coverID + "." + 
 // AudioName is where a take's MP3 lives, below the data directory. The queue writes it there and stores the name
 // with the take; deleting a song removes it by this name even when the row never got it.
 func AudioName(takeID string) string { return "audio/" + takeID + ".mp3" }
+
+// TuneName is where a dropped recording waits to be listened to, below the data directory. ext is the file's own,
+// without the dot. A file there that no tune still listened to names is left over and may go.
+func TuneName(tuneID, ext string) string { return "tunes/" + tuneID + "." + ext }
 
 // IdeaSet is what the start page offers to tap: sentences a song can begin from.
 //

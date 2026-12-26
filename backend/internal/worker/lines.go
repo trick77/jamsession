@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -29,8 +30,8 @@ const (
 	// alignLimit bounds a download plus a listening that hangs; a listening takes a fraction of the song's length.
 	alignLimit = 30 * time.Minute
 
-	// msgLinesWait is logged by a lines request that found another one under way, before it waits for its turn.
-	msgLinesWait = "lines request waits for the one under way"
+	// msgLinesWait is logged by a lines request that found another listening under way, before it waits for its turn.
+	msgLinesWait = "lines request waits for the listening under way"
 
 	// languageAuto has the aligner find the language out by itself.
 	languageAuto = "auto"
@@ -141,35 +142,8 @@ func (s *Server) lines(w http.ResponseWriter, r *http.Request, id string) {
 		return
 	}
 
-	// One at a time: a listening wants the whole GPU.
-	select {
-	case s.aligning <- struct{}{}:
-	default:
-		s.log.Debug(msgLinesWait)
-		select {
-		case s.aligning <- struct{}{}:
-		case <-r.Context().Done():
-			return
-		case <-s.ctx.Done():
-			httpx.WriteError(w, http.StatusServiceUnavailable, "worker is shutting down")
-			return
-		}
-	}
-	defer func() { <-s.aligning }()
-
-	// The GPU is shared with the takes and the Mac's other tools. Never waited for: a render takes minutes, the
-	// app asks again.
-	release, err := s.listen()
-	switch {
-	case err == nil:
-	case errors.Is(err, errLocked):
-		httpx.WriteError(w, http.StatusServiceUnavailable, "the Mac is busy with a render: ask for the lines again later")
-		return
-	case errors.Is(err, errClosed):
-		httpx.WriteError(w, http.StatusServiceUnavailable, "worker is shutting down")
-		return
-	default:
-		httpx.ServerError(w, r, err, "render lock failed")
+	release, ok := s.turn(w, r, msgLinesWait, "the lines")
+	if !ok {
 		return
 	}
 	defer release() // a panic below must not keep the lock
@@ -198,6 +172,42 @@ func (s *Server) lines(w http.ResponseWriter, r *http.Request, id string) {
 	default:
 		s.fail(w, r, err)
 	}
+}
+
+// turn waits until no other listening is under way and takes the render lock for this one. When ok is false the request
+// is answered, or its caller gone. waits is logged before a wait, what is what the caller has to ask for again.
+func (s *Server) turn(w http.ResponseWriter, r *http.Request, waits, what string) (release func(), ok bool) {
+	// One at a time: a listening wants the whole GPU.
+	select {
+	case s.listener <- struct{}{}:
+	default:
+		s.log.Debug(waits)
+		select {
+		case s.listener <- struct{}{}:
+		case <-r.Context().Done():
+			return nil, false
+		case <-s.ctx.Done():
+			httpx.WriteError(w, http.StatusServiceUnavailable, "worker is shutting down")
+			return nil, false
+		}
+	}
+
+	// The GPU is shared with the takes and the Mac's other tools. Never waited for: a render takes minutes, the
+	// app asks again.
+	unlock, err := s.listen()
+	if err == nil {
+		return sync.OnceFunc(func() { unlock(); <-s.listener }), true
+	}
+	<-s.listener
+	switch {
+	case errors.Is(err, errLocked):
+		httpx.WriteError(w, http.StatusServiceUnavailable, "the Mac is busy with a render: ask for "+what+" again later")
+	case errors.Is(err, errClosed):
+		httpx.WriteError(w, http.StatusServiceUnavailable, "worker is shutting down")
+	default:
+		httpx.ServerError(w, r, err, "render lock failed")
+	}
+	return nil, false
 }
 
 // align fetches the take's whole song, runs the aligner on it and reads its answer. Nothing it wrote stays in

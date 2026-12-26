@@ -420,6 +420,7 @@ type env struct {
 	llm    *fakeLLM
 	studio *fakeStudio
 	rec    *fakeRecorder
+	tunes  *fakeListener
 	note   *fakeNotifier
 	// paint and search are nil in an app without an image service and without a web search.
 	paint  *fakePainter
@@ -454,9 +455,9 @@ func newEnvWith(t *testing.T, fn func(context.Context, llmwire.ChatRequest) (*ll
 		t.Fatal(err)
 	}
 	e := &env{t: t, st: &runStore{Store: db}, llm: &fakeLLM{fn: fn}, studio: &fakeStudio{}, rec: &fakeRecorder{}, note: &fakeNotifier{},
-		paint: paint, search: search}
+		paint: paint, search: search, tunes: &fakeListener{st: db}}
 	cfg := Config{
-		Store: e.st, Studio: e.studio, Recorder: e.rec, Notifier: e.note, LLM: e.llm, Model: "glm-5.3-flash",
+		Store: e.st, Studio: e.studio, Recorder: e.rec, Listener: e.tunes, Notifier: e.note, LLM: e.llm, Model: "glm-5.3-flash",
 		Log: slog.New(slog.DiscardHandler),
 	}
 	// A nil *fakePainter in the interface would not be a nil Painter.
@@ -894,8 +895,8 @@ func TestToolSchemas(t *testing.T) {
 			}
 		}
 	}
-	if len(seen) != 15 {
-		t.Errorf("%d functions checked, want all 15", len(seen))
+	if len(seen) != 17 {
+		t.Errorf("%d functions checked, want all 17", len(seen))
 	}
 	// The function without a required argument is the one that was sent with "required": null.
 	if raw, _ := json.Marshal(object(nil, map[string]any{})); strings.Contains(string(raw), "required") {

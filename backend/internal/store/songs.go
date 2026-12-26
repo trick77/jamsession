@@ -8,7 +8,7 @@ import (
 )
 
 const songColumns = `s.id, COALESCE(s.artist_id, ''), COALESCE(a.name, ''), COALESCE(s.album_id, ''),
-	COALESCE(al.title, ''), s.track, s.title, s.lyrics_id, s.style_id, s.take_id, s.cover_id,
+	COALESCE(al.title, ''), s.track, s.title, s.lyrics_id, s.style_id, s.take_id, s.cover_id, s.tune_id,
 	COALESCE(c.hue, a.hue, -1), s.created_at, s.updated_at`
 
 // The cover is joined only when it can give the page its colour: finished and looked at. Any other leaves the
@@ -22,7 +22,7 @@ func scanSong(rows *sql.Rows) (Song, error) {
 	var song Song
 	var created, updated int64
 	err := rows.Scan(&song.ID, &song.ArtistID, &song.Artist, &song.AlbumID, &song.Album, &song.Track, &song.Title,
-		&song.LyricsID, &song.StyleID, &song.TakeID, &song.CoverID, &song.Hue, &created, &updated)
+		&song.LyricsID, &song.StyleID, &song.TakeID, &song.CoverID, &song.TuneID, &song.Hue, &created, &updated)
 	song.CreatedAt, song.UpdatedAt = fromMillis(created), fromMillis(updated)
 	return song, err
 }
@@ -108,8 +108,8 @@ func (s *Store) Songs(ctx context.Context) ([]Song, error) {
 	return collect(ctx, s.db, scanSong, `SELECT `+songColumns+songFrom+` ORDER BY s.updated_at DESC, s.id`)
 }
 
-// DeleteSong removes a song with its thread, versions, takes and covers. The references it looked up stay: they
-// belong to every song. The caller removes the audio and cover files.
+// DeleteSong removes a song with its thread, versions, takes, covers and tunes. The references it looked up stay:
+// they belong to every song. The caller removes the files (AudioFiles, CoverFiles, TuneFiles).
 func (s *Store) DeleteSong(ctx context.Context, id string) error {
 	return s.tx(ctx, func(tx *sql.Tx) error {
 		res, err := tx.ExecContext(ctx, `DELETE FROM songs WHERE id = ?`, id)
@@ -231,6 +231,7 @@ const (
 	useStyle  = `UPDATE songs SET style_id = ?, updated_at = ? WHERE id = ? AND EXISTS (SELECT 1 FROM styles WHERE id = ? AND song_id = ?)`
 	useTake   = `UPDATE songs SET take_id = ?, updated_at = ? WHERE id = ? AND EXISTS (SELECT 1 FROM takes WHERE id = ? AND song_id = ?)`
 	useCover  = `UPDATE songs SET cover_id = ?, updated_at = ? WHERE id = ? AND EXISTS (SELECT 1 FROM covers WHERE id = ? AND song_id = ?)`
+	useTune   = `UPDATE songs SET tune_id = ?, updated_at = ? WHERE id = ? AND EXISTS (SELECT 1 FROM tunes WHERE id = ? AND song_id = ? AND status = 'ready')`
 )
 
 // use runs one of the statements above; ErrNotFound when the row is not the song's.

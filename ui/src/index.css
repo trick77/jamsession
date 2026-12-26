@@ -179,6 +179,16 @@
     color: var(--color-faint);
     font-size: 12px;
   }
+  .part > span {
+    display: block;
+  }
+  /* A tune's name is a file's and can be long; the other values are ours and are read whole. */
+  .part.named > span {
+    max-width: 5.5em;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
   .part.warn > span {
     color: var(--color-hot);
   }
@@ -286,8 +296,10 @@
     font-weight: 700;
   }
   .card-head span {
+    min-width: 0;
     color: var(--color-faint);
     font-size: 14px;
+    overflow-wrap: anywhere;
   }
   .card-head span.warn {
     color: var(--color-hot);
@@ -914,6 +926,20 @@
     max-height: 9em;
     padding: 7px 0;
   }
+  /* Adds a tune by hand; quieter than Send beside it. */
+  .pick {
+    flex: none;
+    width: 40px;
+    height: 40px;
+    border-radius: 50%;
+    color: var(--color-dim);
+    font-size: 20px;
+    line-height: 1;
+  }
+  .pick:hover {
+    background: var(--color-chip);
+    color: var(--color-ink);
+  }
   .marks {
     display: flex;
     flex-basis: 100%;
@@ -927,6 +953,12 @@
     padding: 1px 10px;
     color: var(--color-hot);
     font-size: 13px;
+  }
+  /* A file's name can be long. */
+  .ask .marks button {
+    max-width: 100%;
+    overflow-wrap: anywhere;
+    text-align: left;
   }
   .marks button::after {
     content: " ×";
@@ -1002,6 +1034,45 @@
     background: var(--color-hot);
   }
 
+  /* While a file is dragged over the page, all of it is the place to drop it. */
+  .drop {
+    position: fixed;
+    inset: 0;
+    z-index: 10;
+    display: grid;
+    background: hsl(var(--hue) 34% 9% / 0.86);
+    padding: 20px;
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+  }
+  .drop > div {
+    display: grid;
+    place-content: center;
+    justify-items: center;
+    gap: 10px;
+    border: 2px dashed var(--color-hot);
+    border-radius: var(--radius-card);
+    padding: 20px;
+    text-align: center;
+    pointer-events: none;
+  }
+  .drop i {
+    color: var(--color-hot);
+    font-style: normal;
+    font-size: 56px;
+    line-height: 1;
+  }
+  .drop b {
+    max-width: 16em;
+    text-wrap: balance;
+    font-weight: 700;
+    font-size: clamp(26px, 6vw, 36px);
+    line-height: 1.15;
+  }
+  .drop p {
+    color: var(--color-dim);
+  }
+
   @media (max-width: 640px) {
     .bar,
     .place,
@@ -1032,7 +1103,10 @@
     .cov-row > .cov {
       width: min(100%, 340px);
     }
-    /* The picture ahead of the title is the Cover part. */
+    .details .why p {
+      flex-basis: 100%;
+    }
+    /* The picture ahead of the title is the Cover part; an open one makes room for the tune. */
     .part.tucked {
       display: none;
     }

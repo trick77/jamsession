@@ -67,7 +67,7 @@ func TestOpen_FromFirstRelease(t *testing.T) {
 
 	th := must[Thread](t)(s.Thread(ctx, "s1"))
 	if sg := th.Song; sg.Artist != "Nachtzug" || sg.Title != "Chur" || sg.LyricsID != "l1" || sg.StyleID != "st1" || sg.CoverID != "" ||
-		sg.AlbumID != "" || sg.Album != "" || sg.Track != 0 || sg.Hue != -1 {
+		sg.TuneID != "" || sg.AlbumID != "" || sg.Album != "" || sg.Track != 0 || sg.Hue != -1 {
 		t.Errorf("song: %#v, want its old values, no cover, no album, no colour", sg)
 	}
 	if len(th.Styles) != 1 || th.Styles[0].SheetID != "" || th.Styles[0].BPM != 84 || len(th.Lyrics) != 1 {
@@ -81,8 +81,9 @@ func TestOpen_FromFirstRelease(t *testing.T) {
 	// kind and a second entry at one place are not, and the entries still go with their song.
 	next := must[Item](t)(s.AddItem(ctx, Item{SongID: "s1", Kind: ItemCover, Ref: "c1"}))
 	sheet := must[Item](t)(s.AddItem(ctx, Item{SongID: "s1", Kind: ItemSheet, Ref: "sh1"}))
-	if next.Seq != len(kinds)+1 || sheet.Seq != len(kinds)+2 {
-		t.Errorf("seq after the migration: %d, %d, want %d, %d", next.Seq, sheet.Seq, len(kinds)+1, len(kinds)+2)
+	tune := must[Item](t)(s.AddItem(ctx, Item{SongID: "s1", Kind: ItemTune, Ref: "t1"}))
+	if next.Seq != len(kinds)+1 || sheet.Seq != len(kinds)+2 || tune.Seq != len(kinds)+3 {
+		t.Errorf("seq after the migration: %d, %d, %d, want %d and up", next.Seq, sheet.Seq, tune.Seq, len(kinds)+1)
 	}
 	if _, err := s.AddItem(ctx, Item{SongID: "s1", Kind: "poster"}); err == nil {
 		t.Error("AddItem with an unknown kind: no error")
@@ -108,7 +109,7 @@ func TestItemKinds(t *testing.T) {
 	s := open(t)
 	ctx := t.Context()
 	song := must[Song](t)(s.CreateSong(ctx, ""))
-	for i, kind := range []string{ItemUser, ItemAssistant, ItemNames, ItemLyrics, ItemStyle, ItemRecording, ItemNote, ItemCover, ItemSheet} {
+	for i, kind := range []string{ItemUser, ItemAssistant, ItemNames, ItemLyrics, ItemStyle, ItemRecording, ItemNote, ItemCover, ItemSheet, ItemTune} {
 		if it := must[Item](t)(s.AddItem(ctx, Item{SongID: song.ID, Kind: kind})); it.Seq != i+1 || it.Kind != kind {
 			t.Errorf("AddItem %s: %#v", kind, it)
 		}

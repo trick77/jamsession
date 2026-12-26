@@ -1,8 +1,10 @@
 import { expect, test } from "vitest";
+import type { Recording, Song } from "./api";
+import { audioType } from "./audio";
 import { copy } from "./copy";
 import { lettering } from "./Cover";
 import { heights } from "./cards/Wave";
-import { clock, facts, keyName } from "./format";
+import { clock, facts, feel, keyName } from "./format";
 import { artistHue, hash, hueOf, pageHue, tileHue } from "./hue";
 import { artistsOf, toggleStyle, whoList } from "./Start";
 import { groupByArtist, shelve } from "./Library";
@@ -36,6 +38,7 @@ import {
   recording,
   song,
   take,
+  tune,
 } from "./test/fixtures";
 
 test("a hue is a whole number from 0 to 359 and the same for the same text", () => {
@@ -257,6 +260,37 @@ test("the values under Details leave out what the model decides itself", () => {
   expect(facts({})).toBe("");
 });
 
+test("a tune's length and feel read in plain words, what is not known is left out", () => {
+  expect(feel({ seconds: 222, bpm: 128, keyscale: "A minor" })).toBe(
+    "3:42, rather fast, in a minor key",
+  );
+  expect(feel({ bpm: 84, keyscale: "Bb major" })).toBe(
+    "rather slow, in a major key",
+  );
+  expect([50, 100, 170].map((bpm) => feel({ bpm }))).toEqual([
+    "slow",
+    "neither slow nor fast",
+    "fast",
+  ]);
+  expect(feel({ seconds: 60, bpm: 0, keyscale: "D dorian" })).toBe("1:00");
+  expect(feel({ seconds: 0, bpm: 0, keyscale: "" })).toBe("");
+});
+
+test("a file is audio by its type, or else by its name", () => {
+  const type = (name: string, given = "") =>
+    audioType(new File(["x"], name, { type: given }));
+  expect(type("a.mp3", "audio/mpeg")).toBe("audio/mpeg");
+  expect(type("a", "audio/x-m4a")).toBe("audio/x-m4a");
+  expect(type("My Song.FLAC")).toBe("audio/flac");
+  expect(type("a.wav", "application/octet-stream")).toBe("audio/wav");
+  expect(type("a.mp4", "video/mp4")).toBe("audio/mp4");
+  expect(type("a.webm", "video/webm")).toBe("audio/webm");
+  expect(type("a.ogg", "application/ogg")).toBe("audio/ogg");
+  expect(type("a.mov", "video/quicktime")).toBe("");
+  expect(type("a.pdf")).toBe("");
+  expect(type("folder")).toBe("");
+});
+
 test("an item's data is read leniently", () => {
   const mark = { kind: "line", ref: "l1", line: 3, label: "Line 3" };
   expect(marksOf(item("user", { data: { marks: [mark, 7, null] } }))).toEqual([
@@ -285,14 +319,35 @@ test("an item's data is read leniently", () => {
 });
 
 test("a recording is stale when the text or the style it was made from no longer counts", () => {
-  expect(staleness(song(), recording())).toBeNull();
-  expect(staleness(song({ lyricsId: "l2" }), recording())).toBe("lyrics");
-  expect(staleness(song({ styleId: "st2" }), recording())).toBe("style");
-  expect(
-    staleness(song({ lyricsId: "", styleId: "" }), recording()),
-  ).toBeNull();
+  const against = (over: Partial<Song>, made = recording()) =>
+    staleness({ song: song(over), tunes: [] }, made);
+  expect(against({})).toBeNull();
+  expect(against({ lyricsId: "l2" })).toBe("lyrics");
+  expect(against({ styleId: "st2" })).toBe("style");
+  expect(against({ lyricsId: "", styleId: "" })).toBeNull();
   expect(versionOf([{ id: "a" }, { id: "b" }], "b")).toBe(2);
   expect(versionOf([{ id: "a" }], "")).toBe(0);
+});
+
+test("a recording is stale when it does not follow the song's tune as that is set now", () => {
+  const tunes = [
+    tune({ octaves: 1 }),
+    tune({ id: "tu2" }),
+    tune({ id: "tu3", status: "listening" }),
+  ];
+  const against = (tuneId: string, made: Partial<Recording>) =>
+    staleness({ song: song({ tuneId }), tunes }, recording(made));
+  expect(against("tu1", { tuneId: "tu1", tuneOctaves: 1 })).toBeNull();
+  expect(against("tu1", { tuneId: "" })).toBe("noTune");
+  expect(against("tu1", { tuneId: "tu2" })).toBe("otherTune");
+  expect(against("", { tuneId: "tu2" })).toBe("tuneOff");
+  expect(against("tu1", { tuneId: "tu1", tuneOctaves: 0 })).toBe("lower");
+  expect(against("tu1", { tuneId: "tu1", tuneOctaves: 2 })).toBe("higher");
+  // It takes the octaves as they are when it starts.
+  expect(against("tu1", { tuneId: "tu1", status: "queued" })).toBeNull();
+  // One still listened to is about to be the song's.
+  expect(against("", { tuneId: "tu3" })).toBeNull();
+  expect(against("tu1", { tuneId: "tu3" })).toBeNull();
 });
 
 test("the address names the place", () => {

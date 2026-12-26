@@ -1,5 +1,5 @@
 // Every word the interface shows. English, plain, informal. The vocabulary is fixed (docs/ux.md): song, lyrics,
-// style, cover, recording, artist, reference. A musician's or a machine's word (BPM, seed) appears under "Details"
+// style, cover, tune, recording, artist, reference. A musician's or a machine's word (BPM, seed) appears under "Details"
 // only.
 
 const lines = (n: number) => (n === 1 ? "1 line" : `${n} lines`);
@@ -80,6 +80,7 @@ export const copy = {
     coverMaking: "in the making",
     coverChosen: "chosen",
     toCover: "To the cover",
+    tuneListening: "listening",
   },
 
   thread: {
@@ -206,6 +207,56 @@ export const copy = {
     madeBy: (model: string) => `Painted by ${model}`,
   },
 
+  tune: {
+    what: "Tune",
+    drop: "Drop it, and the song follows its tune",
+    dropHint: "Only the melody is taken. Lyrics and style stay your own.",
+    add: "Add a tune",
+    addHint: "Pick a recording whose melody the song should follow",
+    remove: (name: string) => `Remove the tune ${name}`,
+    notAudio: "That is not a recording. Try an audio file, an MP3 for example.",
+    tooLarge: "That file is too large. Up to 100 MB works.",
+    brokeOff: "The recording did not arrive whole.",
+    tooLate:
+      "The song went on without that recording. Send it again if you still want its tune.",
+    sending: (name: string) => `Sending "${name}"…`,
+    // The song is there already, its tune is not.
+    startFailed: "The song has started, but the tune did not get through.",
+    startWithout: "Go on without it",
+    listening: "Listening to the tune…",
+    listeningNote: "You can leave the page, nothing gets lost.",
+    heldUp:
+      "The recording waits for it. Stop, and it is recorded without this tune.",
+    away: "The Mac is asleep, it listens as soon as it wakes. You can leave the page, nothing gets lost.",
+    loading: "The Mac is getting ready and listens in a moment.",
+    stop: "Stop",
+    follows:
+      "New recordings follow its melody, with the song's own lyrics and style.",
+    without: "Record without it",
+    // Why is in the note the server adds.
+    failed: "The song does not follow this one.",
+    another: "Pick another recording",
+    cancelled: (name: string) => `Stopped listening to "${name}".`,
+    // How it sounds, for someone who cannot name a tempo or a key.
+    pace: {
+      slow: "slow",
+      ratherSlow: "rather slow",
+      medium: "neither slow nor fast",
+      ratherFast: "rather fast",
+      fast: "fast",
+    },
+    minor: "in a minor key",
+    major: "in a major key",
+    octaves: (n: number) => {
+      if (n === 0) return "Sung as high as in the recording.";
+      const by = Math.abs(n) === 1 ? "1 octave" : `${Math.abs(n)} octaves`;
+      return `Sung ${by} ${n > 0 ? "higher" : "lower"} than in the recording.`;
+    },
+    pitch: "How high it is sung",
+    lower: "Sing it lower",
+    higher: "Sing it higher",
+  },
+
   progress: {
     what: "Progress",
     steps: {
@@ -220,6 +271,7 @@ export const copy = {
     queued: "It starts in a moment. You can leave the page, nothing gets lost.",
     away: "The Mac is asleep, it goes on as soon as it wakes. You can leave the page, nothing gets lost.",
     loading: "The Mac is getting ready and records in a moment.",
+    tune: "It starts once the tune has been listened to. You can leave the page, nothing gets lost.",
     plan: (of: number) =>
       of === 1
         ? "One recording is being made."
@@ -264,8 +316,16 @@ export const copy = {
     compare: "Compare",
     comparing: "Compare is on: switching keeps the same moment in the song.",
     download: "Download",
-    staleLyrics: "no longer matches the lyrics",
-    staleStyle: "no longer matches the style",
+    // By model.ts's Staleness.
+    stale: {
+      lyrics: "no longer matches the lyrics",
+      style: "no longer matches the style",
+      noTune: "does not follow the tune",
+      otherTune: "follows another tune",
+      tuneOff: "still follows the tune you took off",
+      higher: "sings the tune higher than it is set now",
+      lower: "sings the tune lower than it is set now",
+    },
     recordAgain: "Record again",
     recordAgainMessage: "Please record again.",
     again: "Being recorded again",

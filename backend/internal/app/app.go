@@ -57,6 +57,11 @@ type Store interface {
 	Cover(ctx context.Context, id string) (store.Cover, error)
 	UseCover(ctx context.Context, songID, coverID string) error
 	CoverFiles(ctx context.Context, songID string) ([]string, error)
+	Tune(ctx context.Context, id string) (store.Tune, error)
+	TuneFiles(ctx context.Context, songID string) ([]string, error)
+	SetTuneOctaves(ctx context.Context, songID, tuneID string, octaves int) error
+	UseTune(ctx context.Context, songID, tuneID string) error
+	UseNoTune(ctx context.Context, songID string) error
 	Artists(ctx context.Context) ([]store.Artist, error)
 	Artist(ctx context.Context, id string) (store.Artist, error)
 	ArtistPage(ctx context.Context, id string) (store.ArtistPage, error)
@@ -90,6 +95,8 @@ type App struct {
 	Store    Store
 	Talker   api.Talker
 	Recorder api.Recorder
+	// Listener listens to dropped tunes.
+	Listener api.Listener
 	// Painter makes the covers; nil where no image service is set up: there is then nothing to stop.
 	Painter api.Painter
 	// Artists rewrites profiles; nil where no writing model is set up: a change is then refused.
@@ -117,6 +124,8 @@ func (a *App) Handler(static http.Handler) http.Handler {
 	mux.HandleFunc("DELETE /api/songs/{id}", a.deleteSong)
 	mux.HandleFunc("POST /api/songs/{id}/messages", a.say)
 	mux.HandleFunc("POST /api/songs/{id}/use", a.use)
+	mux.HandleFunc("POST /api/songs/{id}/tune", a.dropTune)
+	mux.HandleFunc("POST /api/songs/{id}/tune/octaves", a.moveTune)
 	mux.HandleFunc("POST /api/songs/{id}/cancel", a.cancel)
 	mux.HandleFunc("GET /api/songs/{id}/events", a.events)
 	mux.HandleFunc("POST /api/takes/{id}/rating", a.rate)
@@ -182,7 +191,16 @@ func (a *App) newSong(w http.ResponseWriter, r *http.Request) {
 		httpx.ServerError(w, r, err, "could not create the song")
 		return
 	}
+	// Before the conversation starts: its first recording must already find the file expected.
+	if in.Tune {
+		a.Listener.Expect(song.ID)
+	}
 	if err := a.Talker.Say(r.Context(), song.ID, api.Message{Text: in.Text}); err != nil {
+		if in.Tune {
+			if lerr := a.Listener.Cancel(context.WithoutCancel(r.Context()), song.ID, ""); lerr != nil {
+				a.Log.ErrorContext(r.Context(), "stop expecting a tune", "song", song.ID, logging.Err(lerr))
+			}
+		}
 		// A song whose first message was not taken is an empty page nobody asked for.
 		if derr := a.Store.DeleteSong(context.WithoutCancel(r.Context()), song.ID); derr != nil {
 			a.Log.ErrorContext(r.Context(), "remove the song whose first message failed", "song", song.ID, logging.Err(derr))
@@ -218,6 +236,11 @@ func (a *App) deleteSong(w http.ResponseWriter, r *http.Request) {
 		httpx.ServerError(w, r, err, "could not stop the song's recordings")
 		return
 	}
+	// After the recordings: one that waited for a tune would start when its listening is cancelled.
+	if err := a.Listener.Cancel(ctx, song.ID, ""); err != nil {
+		httpx.ServerError(w, r, err, "could not stop listening to the song's tunes")
+		return
+	}
 	// A picture still being made would be paid for and written for a song that is gone.
 	if a.Painter != nil {
 		if err := a.Painter.Cancel(ctx, song.ID); err != nil {
@@ -237,6 +260,13 @@ func (a *App) deleteSong(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	files = append(files, pictures...)
+	// None but one dropped since the listening was cancelled.
+	dropped, err := a.Store.TuneFiles(ctx, song.ID)
+	if err != nil {
+		httpx.ServerError(w, r, err, "could not delete the song")
+		return
+	}
+	files = append(files, dropped...)
 	// A take fetched in this very moment has its file but not yet its name in the row: every take's file is
 	// removed by the name the queue gives it, stored or not.
 	th, err := a.Store.Thread(ctx, song.ID)
@@ -269,8 +299,8 @@ func (a *App) deleteSong(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// removeFiles deletes a song's audio and pictures. A file that stays is logged, not an error: the song is gone
-// either way.
+// removeFiles deletes a song's audio, pictures and dropped recordings. A file that stays is logged, not an error:
+// the song is gone either way.
 func (a *App) removeFiles(ctx context.Context, files []string) {
 	if len(files) == 0 {
 		return
@@ -322,13 +352,17 @@ func (a *App) use(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	set := 0
-	for _, v := range []string{in.LyricsID, in.StyleID, in.TakeID, in.CoverID, in.Title} {
+	for _, v := range []string{in.LyricsID, in.StyleID, in.TakeID, in.CoverID, in.TuneID, in.Title} {
 		if v != "" {
 			set++
 		}
 	}
+	if in.NoTune {
+		set++
+	}
 	if set != 1 || (in.Title != "" && strings.TrimSpace(in.Title) == "") {
-		httpx.WriteError(w, http.StatusBadRequest, "exactly one of lyricsId, styleId, takeId, coverId, title is required")
+		httpx.WriteError(w, http.StatusBadRequest,
+			"exactly one of lyricsId, styleId, takeId, coverId, tuneId, noTune, title is required")
 		return
 	}
 	ctx, id := r.Context(), r.PathValue("id")
@@ -342,6 +376,10 @@ func (a *App) use(w http.ResponseWriter, r *http.Request) {
 		err = a.Store.UseTake(ctx, id, in.TakeID)
 	case in.CoverID != "":
 		err = a.Store.UseCover(ctx, id, in.CoverID)
+	case in.TuneID != "":
+		err = a.Store.UseTune(ctx, id, in.TuneID)
+	case in.NoTune:
+		err = a.Store.UseNoTune(ctx, id)
 	default:
 		err = a.Store.SetTitle(ctx, id, in.Title)
 	}
@@ -365,8 +403,14 @@ func (a *App) cancel(w http.ResponseWriter, r *http.Request) {
 	if !httpx.DecodeJSON(w, r, &in, maxBody) {
 		return
 	}
-	if in.What != api.CancelAnswer && in.What != api.CancelRecording && in.What != api.CancelCover {
-		httpx.WriteError(w, http.StatusBadRequest, "what is answer, recording or cover")
+	switch in.What {
+	case api.CancelAnswer, api.CancelRecording, api.CancelCover, api.CancelTune:
+	default:
+		httpx.WriteError(w, http.StatusBadRequest, "what is answer, recording, cover or tune")
+		return
+	}
+	if in.TuneID != "" && in.What != api.CancelTune {
+		httpx.WriteError(w, http.StatusBadRequest, "tuneId goes with tune only")
 		return
 	}
 	song, ok := a.song(w, r)
@@ -381,6 +425,11 @@ func (a *App) cancel(w http.ResponseWriter, r *http.Request) {
 	case api.CancelRecording:
 		if err := a.Recorder.Cancel(ctx, song.ID); err != nil {
 			httpx.ServerError(w, r, err, "could not stop the song's recordings")
+			return
+		}
+	case api.CancelTune:
+		if err := a.Listener.Cancel(ctx, song.ID, in.TuneID); err != nil {
+			httpx.ServerError(w, r, err, "could not stop listening to the song's tunes")
 			return
 		}
 	default:

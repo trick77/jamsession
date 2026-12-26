@@ -105,11 +105,13 @@ func serve() error {
 
 	hub := events.New()
 	queue := render.New(st, worker, hub, dataDir, log, render.Options{})
+	listener := render.NewListener(st, worker, hub, queue.Wake, dataDir, log, render.ListenerOptions{})
 	writer := studio.New(writeLLM, writeModel, st, log)
 	conf := chat.Config{
 		Store:    st,
 		Studio:   writer,
 		Recorder: queue,
+		Listener: listener,
 		Notifier: hub,
 		LLM:      chatLLM,
 		Model:    chatModel,
@@ -134,6 +136,7 @@ func serve() error {
 	// store closes (the deferred Close above runs last).
 	var bg sync.WaitGroup
 	bg.Go(func() { _ = queue.Run(ctx) })
+	bg.Go(func() { _ = listener.Run(ctx) })
 	if painter != nil {
 		bg.Go(func() { _ = painter.Run(ctx) })
 	}
@@ -149,7 +152,7 @@ func serve() error {
 	}()
 
 	a := &app.App{
-		Store: st, Talker: talker, Recorder: queue, Events: hub, DataDir: dataDir, Tag: tags.Write, Log: log,
+		Store: st, Talker: talker, Recorder: queue, Listener: listener, Events: hub, DataDir: dataDir, Tag: tags.Write, Log: log,
 		Artists: chat.NewArtists(st, writer, hub), Ideas: suggest, References: talker,
 	}
 	// Set only when there is one: a nil pointer in the interface would not be nil to the handlers.

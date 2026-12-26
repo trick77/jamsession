@@ -46,7 +46,7 @@ func (s *Server) hold() error {
 		return errClosed
 	}
 	if s.listening {
-		return errLocked // the aligner has the GPU; unlike takes it does not queue in the service
+		return errLocked // a listening has the GPU; unlike takes it does not queue in the service
 	}
 	if s.lock == nil {
 		f, err := flockFile(s.cfg.LockPath)
@@ -60,10 +60,10 @@ func (s *Server) hold() error {
 	return nil
 }
 
-// listen takes the render lock for a lines request, without waiting and without joining: the aligner wants the GPU
-// to itself, so a lock held by anyone, this worker's takes included, refuses it with errLocked. The lock is held
+// listen takes the render lock for a lines or tunes request, without waiting and without joining: a listening wants the
+// GPU to itself, so a lock held by anyone, this worker's takes included, refuses it with errLocked. The lock is held
 // until release is called, which Close waits for: the aligner ends on the server's context, and the lock must not
-// be free while its process still lives.
+// be free while its process still lives; a tunes request still removes its upload.
 func (s *Server) listen() (release func(), _ error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -79,7 +79,7 @@ func (s *Server) listen() (release func(), _ error) {
 	}
 	s.lock, s.listening = f, true
 	s.wg.Add(1) // under mu and before closed is set, so never beside Close's Wait
-	s.log.Debug("render lock taken for a lines request")
+	s.log.Debug("render lock taken for a listening")
 	return sync.OnceFunc(func() {
 		s.mu.Lock()
 		s.listening = false

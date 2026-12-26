@@ -2,7 +2,7 @@
 
 # Database schema
 
-13 tables; the diagram is at the end. Go types are the `model.go` structs whose rows they hold.
+14 tables; the diagram is at the end. Go types are the `model.go` structs whose rows they hold.
 
 ## albums
 
@@ -112,7 +112,7 @@ Go types:
 
 Go types:
 
-- `store.Item` (internal/store): Item is one entry of a song's thread: something said, or a card. Ref names the row a card shows (lyrics, style, recording, cover, sheet). Data is JSON by kind, or empty:
+- `store.Item` (internal/store): Item is one entry of a song's thread: something said, or a card. Ref names the row a card shows (lyrics, style, recording, cover, sheet, tune). Data is JSON by kind, or empty:
 
 | Column | Type | Null | Default | PK |
 | --- | --- | --- | --- | --- |
@@ -135,7 +135,7 @@ Indexes:
 
 Checks:
 
-- `CHECK (kind IN ('user', 'assistant', 'names', 'lyrics', 'style', 'recording', 'note', 'cover', 'sheet'))`
+- `CHECK (kind IN ('user', 'assistant', 'names', 'lyrics', 'style', 'recording', 'note', 'cover', 'sheet', 'tune'))`
 
 ## lyrics
 
@@ -180,6 +180,8 @@ Go types:
 | `keep_seconds` | REAL | no | `0` |  |
 | `model` | TEXT | no | `''` |  |
 | `led` | TEXT | no | `''` |  |
+| `tune_id` | TEXT | no | `''` |  |
+| `tune_octaves` | INTEGER | no | `0` |  |
 
 Foreign keys:
 
@@ -261,7 +263,7 @@ Checks:
 
 Go types:
 
-- `store.Song` (internal/store): Song is one song and its conversation. LyricsID, StyleID, TakeID and CoverID name the versions that count ("Stand"); empty means none yet.
+- `store.Song` (internal/store): Song is one song and its conversation. LyricsID, StyleID, TakeID, CoverID and TuneID name the versions that count ("Stand"); empty means none yet, for the tune also none any more.
 
 | Column | Type | Null | Default | PK |
 | --- | --- | --- | --- | --- |
@@ -276,6 +278,7 @@ Go types:
 | `cover_id` | TEXT | no | `''` |  |
 | `album_id` | TEXT | yes |  |  |
 | `track` | INTEGER | no | `0` |  |
+| `tune_id` | TEXT | no | `''` |  |
 
 Foreign keys:
 
@@ -354,6 +357,42 @@ Checks:
 - `CHECK (rating IN (-1, 0, 1))`
 - `CHECK (align IN ('', 'queued', 'running', 'done', 'failed'))`
 
+## tunes
+
+Go types:
+
+- `store.Tune` (internal/store): Tune is a recording of an existing song that was dropped on this one: new recordings follow its melody, in the song's own style and with its own lyrics. BPM, Beats (per bar) and Seconds are 0, and Keyscale empty, where the listening did not tell.
+
+| Column | Type | Null | Default | PK |
+| --- | --- | --- | --- | --- |
+| `id` | TEXT | no |  | 1 |
+| `song_id` | TEXT | no |  |  |
+| `name` | TEXT | no | `''` |  |
+| `status` | TEXT | no | `'listening'` |  |
+| `file` | TEXT | no | `''` |  |
+| `score` | TEXT | no | `''` |  |
+| `bpm` | INTEGER | no | `0` |  |
+| `keyscale` | TEXT | no | `''` |  |
+| `beats` | INTEGER | no | `0` |  |
+| `seconds` | REAL | no | `0` |  |
+| `octaves` | INTEGER | no | `0` |  |
+| `error` | TEXT | no | `''` |  |
+| `created_at` | INTEGER | no |  |  |
+
+Foreign keys:
+
+- `song_id` → `songs` (`id`), on delete CASCADE
+
+Indexes:
+
+- `tunes_song` (`song_id`)
+- `tunes_status` (`status`, `created_at`)
+
+Checks:
+
+- `CHECK (status IN ('listening', 'ready', 'failed', 'cancelled'))`
+- `CHECK (octaves BETWEEN -2 AND 2)`
+
 ## Types not stored as rows
 
 ### store.ArtistPage
@@ -401,6 +440,7 @@ In `internal/store`. Thread is a song with everything its page shows.
 | `Styles` | `[]Style` |  |
 | `Recordings` | `[]Recording` |  |
 | `Covers` | `[]Cover` |  |
+| `Tunes` | `[]Tune` |  |
 | `Sheets` | `[]Sheet` | Sheets are the style sheets the thread's cards show. |
 | `Exclusions` | `[]Exclusion` |  |
 | `Answering` | `bool` | Answering is true while an answer to the song's last message is being written or waits its turn. Not stored: the HTTP layer sets it from the conversation, so it is false again after a restart. |
@@ -493,6 +533,8 @@ erDiagram
         REAL keep_seconds
         TEXT model
         TEXT led
+        TEXT tune_id
+        INTEGER tune_octaves
     }
     runs {
         TEXT id PK
@@ -536,6 +578,7 @@ erDiagram
         TEXT cover_id
         TEXT album_id FK
         INTEGER track
+        TEXT tune_id
     }
     styles {
         TEXT id PK
@@ -571,6 +614,21 @@ erDiagram
         REAL fidelity
         REAL extra
     }
+    tunes {
+        TEXT id PK
+        TEXT song_id FK
+        TEXT name
+        TEXT status
+        TEXT file
+        TEXT score
+        INTEGER bpm
+        TEXT keyscale
+        INTEGER beats
+        REAL seconds
+        INTEGER octaves
+        TEXT error
+        INTEGER created_at
+    }
     albums }o--o| artists : "artist_id"
     covers }o--|| songs : "song_id"
     exclusions }o--o| songs : "song_id"
@@ -584,4 +642,5 @@ erDiagram
     styles }o--|| songs : "song_id"
     takes }o--|| songs : "song_id"
     takes }o--|| recordings : "recording_id"
+    tunes }o--|| songs : "song_id"
 ```

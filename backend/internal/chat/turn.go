@@ -50,6 +50,8 @@ const keptShown = 30
 type around struct {
 	artist store.Artist
 	kept   []store.Sheet
+	// arriving says that a tune is being dropped on the song right now.
+	arriving bool
 }
 
 // around reads what stands beside the thread.
@@ -62,7 +64,7 @@ func (t *turn) around(th store.Thread) (around, error) {
 	if err != nil {
 		return around{}, err
 	}
-	return around{artist: artist, kept: kept}, nil
+	return around{artist: artist, kept: kept, arriving: t.c.tunes.Expected(t.songID)}, nil
 }
 
 // kept lists the references a sound can be written from, those used last first, at most keptShown.
