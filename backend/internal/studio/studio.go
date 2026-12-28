@@ -61,6 +61,12 @@ func New(llm LLM, model string, runs Runs, log *slog.Logger) *Studio {
 	return &Studio{llm: llm, model: model, runs: runs, log: log, now: time.Now}
 }
 
+// Tune is what the writer is told of a tune: how long it is, 0 while it was not listened to. Not its name: that is
+// often the song's own, and the writer would reach for its words.
+type Tune struct {
+	Seconds float64
+}
+
 // DraftRequest asks for a whole song.
 type DraftRequest struct {
 	// SongID is the song the calls are recorded under.
@@ -74,6 +80,8 @@ type DraftRequest struct {
 	Exclusions []string
 	// Sheet is the style sheet the sound is written from; nil for none.
 	Sheet *store.Sheet
+	// Tune is the tune the song's recordings follow; nil for none.
+	Tune *Tune
 	// ArtistSound, ArtistVoice and ArtistProven are the profile of the artist the song goes under, where there is
 	// one: how they sound, how their lyrics speak, what has worked for them.
 	ArtistSound  string
@@ -103,6 +111,8 @@ type LyricsRequest struct {
 	// Style is how the song sounds, so the words keep fitting it.
 	Style      store.Style
 	Exclusions []string
+	// Tune is the tune the song's recordings follow; nil for none.
+	Tune *Tune
 	// ArtistVoice is how the artist's lyrics speak, where the song has an artist with a profile.
 	ArtistVoice string
 }
@@ -123,6 +133,8 @@ type StyleRequest struct {
 	Exclusions []string
 	// Sheet is the style sheet the new style is written from; nil for none.
 	Sheet *store.Sheet
+	// Tune is the tune the song's recordings follow; nil for none.
+	Tune *Tune
 	// ArtistSound is how the artist usually sounds, where the song has an artist with a profile.
 	ArtistSound string
 }

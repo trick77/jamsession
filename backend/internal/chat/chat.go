@@ -45,6 +45,9 @@ type Store interface {
 	AddStyle(ctx context.Context, st store.Style) (store.Style, error)
 	UseLyrics(ctx context.Context, songID, lyricsID string) error
 	UseStyle(ctx context.Context, songID, styleID string) error
+	UseTune(ctx context.Context, songID, tuneID string) error
+	UseNoTune(ctx context.Context, songID string) error
+	SetTuneOctaves(ctx context.Context, songID, tuneID string, octaves int) error
 	SetTitle(ctx context.Context, songID, title string) error
 	SetArtist(ctx context.Context, songID, artist string) error
 	AddExclusion(ctx context.Context, songID, text string) (store.Exclusion, error)
@@ -73,6 +76,8 @@ type Config struct {
 	Store    Store
 	Studio   Studio
 	Recorder api.Recorder
+	// Listener listens to the tunes dropped on the song; a recording waits here for one that is just arriving.
+	Listener api.Listener
 	Notifier api.Notifier
 	// Painter makes the covers; nil where there is no image service. The conversation then says that covers are
 	// not to be had and goes on.
@@ -105,6 +110,7 @@ type Chat struct {
 	store  Store
 	studio Studio
 	rec    api.Recorder
+	tunes  api.Listener
 	notify api.Notifier
 	paint  api.Painter  // nil without an image service
 	search api.Searcher // nil without a web search
@@ -147,7 +153,7 @@ func New(cfg Config) *Chat {
 	}
 	base, stop := context.WithCancel(context.Background())
 	return &Chat{
-		store: cfg.Store, studio: cfg.Studio, rec: cfg.Recorder, notify: cfg.Notifier,
+		store: cfg.Store, studio: cfg.Studio, rec: cfg.Recorder, tunes: cfg.Listener, notify: cfg.Notifier,
 		paint: cfg.Painter, search: cfg.Searcher, fetch: cfg.Fetcher,
 		llm: cfg.LLM, model: cfg.Model, log: cfg.Log,
 		base: base, stop: stop, lines: map[string]*line{},

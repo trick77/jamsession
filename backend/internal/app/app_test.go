@@ -209,6 +209,7 @@ type rig struct {
 	st     *store.Store
 	talker *fakeTalker
 	rec    *fakeRecorder
+	tunes  *fakeListener
 	// painter and artists are the app's; a test takes one away through app.
 	painter *fakePainter
 	artists *fakeArtists
@@ -233,12 +234,13 @@ func newRig(t *testing.T) *rig {
 	log := &callLog{}
 	r := &rig{t: t, st: st, talker: &fakeTalker{answering: map[string]bool{}, log: log}, rec: &fakeRecorder{log: log},
 		painter: &fakePainter{log: log}, artists: &fakeArtists{},
+		tunes:  &fakeListener{st: st, log: log},
 		tagger: &fakeTagger{}, dataDir: dataDir, cancels: log,
 		hub: &countingHub{Hub: events.New(), n: map[string]int{}}}
 	t.Cleanup(r.hub.Close)
 	static := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "shell") })
 	r.app = &App{Store: st, Talker: r.talker, Recorder: r.rec, Painter: r.painter, Artists: r.artists, Events: r.hub,
-		Ideas:   &fakeIdeas{},
+		Ideas: &fakeIdeas{}, Listener: r.tunes,
 		DataDir: dataDir, Tag: r.tagger.write, Log: slog.New(slog.DiscardHandler)}
 	r.h = r.app.Handler(static)
 	return r
@@ -447,6 +449,10 @@ func TestStoreDown(t *testing.T) {
 		{http.MethodDelete, "/api/songs/" + s.ID, nil},
 		{http.MethodPost, "/api/songs/" + s.ID + "/messages", api.Message{Text: "hi"}},
 		{http.MethodPost, "/api/songs/" + s.ID + "/use", api.Use{Title: "x"}},
+		{http.MethodPost, "/api/songs/" + s.ID + "/use", api.Use{NoTune: true}},
+		{http.MethodPost, "/api/songs/" + s.ID + "/tune", "audio"},
+		{http.MethodPost, "/api/songs/" + s.ID + "/tune/octaves", api.Octaves{Octaves: 1}},
+		{http.MethodPost, "/api/songs/" + s.ID + "/cancel", api.Cancel{What: api.CancelTune}},
 		{http.MethodPost, "/api/songs/" + s.ID + "/cancel", api.Cancel{What: api.CancelRecording}},
 		{http.MethodGet, "/api/songs/" + s.ID + "/events", nil},
 		{http.MethodPost, "/api/takes/" + s.rec.Takes[0].ID + "/rating", api.Rating{Rating: 1}},
@@ -625,8 +631,9 @@ func TestDeleteSong(t *testing.T) {
 		t.Fatalf("another song's audio: %v", err)
 	}
 	// The answer first: its turn could still queue a recording after the recordings were stopped.
-	// The same for a cover: the turn could still ask for one.
-	if got, want := r.cancels.all(), []string{"answer " + s.ID, "recording " + s.ID, "cover " + s.ID}; !slices.Equal(got, want) {
+	// The same for a cover: the turn could still ask for one. The recordings before the tune, whose end lets those
+	// that waited for it start.
+	if got, want := r.cancels.all(), []string{"answer " + s.ID, "recording " + s.ID, "tune " + s.ID, "cover " + s.ID}; !slices.Equal(got, want) {
 		t.Fatalf("cancelled %v, want %v in that order", got, want)
 	}
 	if r.hub.count(s.ID) != 1 {

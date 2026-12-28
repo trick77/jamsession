@@ -71,10 +71,22 @@ export class FakeAudio extends EventTarget {
   }
 }
 
-export type Call = { method: string; path: string; body: unknown };
+// A file being dragged over the page or dropped on it, as the event's init.
+export function dragged(...files: File[]) {
+  return { dataTransfer: { types: ["Files"], files } };
+}
+
+export type Call = {
+  method: string;
+  path: string;
+  // Parsed when it is JSON text; a file as it is.
+  body: unknown;
+  headers: Headers;
+  signal?: AbortSignal;
+};
 
 // What a route answers: a value is sent as JSON, undefined is 204, a Response goes out as it is. A promise of
-// one keeps the request open until the test settles it.
+// one keeps the request open until the test settles it or the page gives the request up.
 type Answer = (body: unknown) => unknown;
 
 export function failure(status = 500): Response {
@@ -94,11 +106,20 @@ export function serve(routes: Record<string, Answer>): Call[] {
       const method = init?.method ?? "GET";
       const path = String(input);
       const body: unknown =
-        typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
-      calls.push({ method, path, body });
+        typeof init?.body === "string"
+          ? JSON.parse(init.body)
+          : (init?.body ?? undefined);
+      const signal = init?.signal ?? undefined;
+      const headers = new Headers(init?.headers);
+      calls.push({ method, path, body, headers, signal });
       const route = routes[`${method} ${path}`];
       if (!route) return failure(404);
-      const answer = await route(body);
+      const answer = await Promise.race([
+        route(body),
+        new Promise<never>((_, reject) => {
+          signal?.addEventListener("abort", () => reject(signal.reason));
+        }),
+      ]);
       if (answer instanceof Response) return answer;
       if (answer === undefined) return new Response(null, { status: 204 });
       return new Response(JSON.stringify(answer), {

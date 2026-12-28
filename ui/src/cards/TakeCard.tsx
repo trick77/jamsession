@@ -109,7 +109,7 @@ export function TakeCard(props: {
   const setRating = (value: 1 | -1) =>
     act(() => rate(selected.id, selected.rating === value ? 0 : value));
 
-  const stale = staleness(song, recording);
+  const stale = staleness(thread, recording);
   let main = (
     <Current
       current={song.takeId === selected.id}
@@ -126,8 +126,7 @@ export function TakeCard(props: {
     );
   }
   let sub = copy.take.of(numberOf(selected), recording.takes.length);
-  if (stale === "lyrics") sub = copy.take.staleLyrics;
-  else if (stale === "style") sub = copy.take.staleStyle;
+  if (stale) sub = copy.take.stale[stale];
   else if (recording.sourceTakeId) {
     sub = copy.take.retake(sub, clock(recording.keepSeconds));
   }

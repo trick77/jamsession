@@ -1,10 +1,18 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { getStatus, say, type Mark, type Status, type Thread } from "../api";
+import {
+  dropTune,
+  getStatus,
+  say,
+  type Mark,
+  type Status,
+  type Thread,
+} from "../api";
 import { copy } from "../copy";
 import { pageHue } from "../hue";
 import { isActive, suggestionsOf } from "../model";
 import { PlayerBar } from "../player";
 import { Link } from "../route";
+import { DropTarget, refusalOf, refusedBy } from "../Tune";
 import { useHue } from "../useHue";
 import { Composer } from "./Composer";
 import { SongContext, type SongContextValue } from "./context";
@@ -18,8 +26,9 @@ const STATUS_EVERY_MS = 15_000;
 // At most this many markers ride along with one message; a further one pushes the oldest out.
 const MAX_MARKS = 3;
 
-// The worker's state, read while something is being recorded: now, with every change of the thread, and on a
-// timer, since the worker falling asleep changes nothing in the thread. A failed read is tried again by the next.
+// The worker's state, read while something is being recorded or listened to: now, with every change of the thread,
+// and on a timer, since the worker falling asleep changes nothing in the thread. A failed read is tried again by
+// the next.
 function useWorkerStatus(active: boolean, thread: Thread | null) {
   const [status, setStatus] = useState<Status | null>(null);
   useEffect(() => {
@@ -44,6 +53,8 @@ export function SongPage({ songId }: { songId: string }) {
   // The request that did not go through, kept for "Try again".
   const [failed, setFailed] = useState<(() => Promise<unknown>) | null>(null);
   const [marks, setMarks] = useState<Mark[]>([]);
+  // One quiet line about a dropped file: that it is on its way, or why it was refused.
+  const [dropped, setDropped] = useState("");
 
   const act = useCallback(
     (action: () => Promise<unknown>) => {
@@ -64,19 +75,43 @@ export function SongPage({ songId }: { songId: string }) {
     [act, songId],
   );
 
+  const follow = useCallback(
+    (file: File) => {
+      const refusal = refusalOf(file);
+      setDropped(refusal);
+      if (refusal) return;
+      scrollToEnd();
+      act(async () => {
+        setDropped(copy.tune.sending(file.name));
+        try {
+          await dropTune(songId, file);
+          setDropped("");
+        } catch (err) {
+          const refused = refusedBy(err);
+          setDropped(refused.why);
+          if (!refused.final) throw err;
+        }
+      });
+    },
+    [act, songId],
+  );
+
   const mark = useCallback((added: Mark) => {
     setMarks((had) =>
       [...had.filter((m) => m.label !== added.label), added].slice(-MAX_MARKS),
     );
   }, []);
 
-  const active = thread?.recordings.some(isActive) ?? false;
+  const active =
+    thread !== null &&
+    (thread.recordings.some(isActive) ||
+      thread.tunes.some((t) => t.status === "listening"));
   const status = useWorkerStatus(active, thread);
   useHue(thread ? pageHue(thread.song) : undefined);
 
   const context = useMemo<SongContextValue | null>(
-    () => (thread ? { thread, status, act, send, mark } : null),
-    [thread, status, act, send, mark],
+    () => (thread ? { thread, status, act, send, mark, follow } : null),
+    [thread, status, act, send, mark, follow],
   );
 
   const last = thread?.items.at(-1);
@@ -131,6 +166,11 @@ export function SongPage({ songId }: { songId: string }) {
               </button>
             </p>
           )}
+          {dropped && (
+            <p className="quiet" role="status">
+              {dropped}
+            </p>
+          )}
           {thread && (
             <Composer
               marks={marks}
@@ -142,10 +182,12 @@ export function SongPage({ songId }: { songId: string }) {
                 send(text, marks);
                 setMarks([]);
               }}
+              onTune={follow}
             />
           )}
         </div>
       </div>
+      {thread && <DropTarget onFile={follow} />}
     </SongContext.Provider>
   );
 }

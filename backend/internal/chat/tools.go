@@ -11,6 +11,7 @@ import (
 
 	"github.com/trick77/jamsession/backend/internal/store"
 	"github.com/trick77/jamsession/backend/internal/studio"
+	"github.com/trick77/jamsession/backend/internal/workerapi"
 )
 
 // The functions the model acts through.
@@ -30,6 +31,8 @@ const (
 	toolMakeCover       = "make_cover"
 	toolChangeCover     = "change_cover"
 	toolSetAlbum        = "set_album"
+	toolMoveMelody      = "move_melody"
+	toolFollowTune      = "follow_tune"
 )
 
 const (
@@ -187,6 +190,22 @@ var tools = []llmwire.Tool{
 		}),
 	},
 	{
+		Name: toolMoveMelody,
+		Description: "Have the melody of the song's tune sung higher or lower, by whole octaves. Counts at once, for " +
+			"recordings started from then on.",
+		Parameters: object([]string{"octaves"}, map[string]any{
+			"octaves": map[string]any{"type": "integer", "minimum": -workerapi.MaxOctaves, "maximum": workerapi.MaxOctaves,
+				"description": "Where the voice then lies against the dropped recording, not the step from where it is: " +
+					`0 as high as in it, 1 an octave higher, -1 an octave lower. "Another octave higher" from 1 is 2.`},
+		}),
+	},
+	{
+		Name: toolFollowTune,
+		Description: "Whether recordings started from now on follow the song's tune. false takes the tune off the " +
+			"song, true puts the last one back.",
+		Parameters: object([]string{"follow"}, map[string]any{"follow": boolean("False to record without the tune.")}),
+	},
+	{
 		Name:        toolExclude,
 		Description: "Remember something the song must never have. Holds for every version written from now on.",
 		Parameters: object([]string{"text"}, map[string]any{
@@ -328,6 +347,22 @@ func (t *turn) run(call llmwire.ToolCall) (string, error) {
 			return bad, nil
 		}
 		return t.recordFrom(a)
+	case toolMoveMelody:
+		var a struct {
+			Octaves *int `json:"octaves"`
+		}
+		if !parse(&a) || a.Octaves == nil {
+			return refusal("no octaves given; 0 puts the voice back where the tune has it"), nil
+		}
+		return t.moveMelody(*a.Octaves)
+	case toolFollowTune:
+		var a struct {
+			Follow *bool `json:"follow"`
+		}
+		if !parse(&a) || a.Follow == nil {
+			return refusal("follow is true or false"), nil
+		}
+		return t.followTune(*a.Follow)
 	case toolExclude:
 		var a struct {
 			Text       string `json:"text"`
@@ -447,7 +482,8 @@ func (t *turn) writeSong(a writeSongArgs) (string, error) {
 	}
 	d, err := t.c.studio.Draft(t.ctx, studio.DraftRequest{
 		SongID: t.songID, Idea: a.Idea, Said: t.job.msg.Text, Taken: taken, Exclusions: exclusionTexts(th),
-		Sheet: sheet, ArtistSound: artist.Sound, ArtistVoice: artist.Voice, ArtistProven: artist.Proven,
+		Sheet: sheet, Tune: t.tuneFor(th),
+		ArtistSound: artist.Sound, ArtistVoice: artist.Voice, ArtistProven: artist.Proven,
 	})
 	if err != nil {
 		return "", err
@@ -520,11 +556,14 @@ func (t *turn) writeSong(a writeSongArgs) (string, error) {
 	if a.NoRecording {
 		told = append(told, "No recording was started, as asked; the person says when to record.")
 	} else if len(th.Recordings) == 0 {
+		if th, err = t.awaitTune(); err != nil {
+			return "", err
+		}
 		if _, err := t.c.rec.Record(t.ctx, t.songID, lyrics.ID, style.ID, defaultVariants); err != nil {
 			return "", err
 		}
 		t.recorded = true
-		told = append(told, "The first recording has started, in three variants; it takes a few minutes.")
+		told = append(told, "The first recording has started, in three variants; it takes a few minutes."+startsWith(th))
 	}
 	return strings.Join(told, " "), nil
 }
@@ -662,7 +701,7 @@ func (t *turn) changeLyrics(a changeArgs) (string, error) {
 	}
 	out, err := t.c.studio.RewriteLyrics(t.ctx, studio.LyricsRequest{
 		SongID: t.songID, Lyrics: base.Body, Language: base.Language, Instruction: a.Instruction,
-		Lines: lines, Style: style, Exclusions: exclusionTexts(th), ArtistVoice: artist.Voice,
+		Lines: lines, Style: style, Exclusions: exclusionTexts(th), Tune: t.tuneFor(th), ArtistVoice: artist.Voice,
 	})
 	if err != nil {
 		return "", err
@@ -724,7 +763,7 @@ func (t *turn) changeStyle(a changeArgs) (string, error) {
 	}
 	out, err := t.c.studio.ChangeStyle(t.ctx, studio.StyleRequest{
 		SongID: t.songID, Style: base, Instruction: a.Instruction, Lyrics: lyrics.Body, Exclusions: exclusionTexts(th),
-		Sheet: sheet, ArtistSound: artist.Sound,
+		Sheet: sheet, Tune: t.tuneFor(th), ArtistSound: artist.Sound,
 	})
 	if err != nil {
 		return "", err
@@ -1000,7 +1039,7 @@ func (t *turn) record(count int) (string, error) {
 	if t.recorded {
 		return "A recording was already started in this turn; no second one was queued.", nil
 	}
-	th, err := t.c.store.Thread(t.ctx, t.songID)
+	th, err := t.awaitTune()
 	if err != nil {
 		return "", err
 	}
@@ -1042,7 +1081,7 @@ func (t *turn) record(count int) (string, error) {
 	}
 	t.recorded = true
 	t.changed()
-	note := ""
+	note := startsWith(th)
 	if last, ok := latestLyrics(th); ok && last.ID != lyrics.ID {
 		note += " A newer text version is not taken over and was NOT used."
 	}

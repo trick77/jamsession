@@ -11,6 +11,7 @@ import type {
   Style,
   Take,
   Thread,
+  Tune,
 } from "../api";
 
 const NEVER = "0001-01-01T00:00:00Z";
@@ -46,6 +47,7 @@ export function song(over: Partial<Song> = {}): Song {
     styleId: "st1",
     takeId: "t1",
     coverId: "",
+    tuneId: "",
     hue: -1,
     createdAt: "2026-12-24T20:00:00Z",
     updatedAt: "2026-12-24T21:00:00Z",
@@ -82,6 +84,23 @@ export function cover(over: Partial<Cover> = {}): Cover {
     hasImage: true,
     hue: 200,
     costNanoUsd: 0,
+    createdAt: NEVER,
+    ...over,
+  };
+}
+
+export function tune(over: Partial<Tune> = {}): Tune {
+  return {
+    id: "tu1",
+    songId: "s1",
+    name: "Moonlight.mp3",
+    status: "ready",
+    hasScore: true,
+    bpm: 128,
+    keyscale: "A minor",
+    beats: 4,
+    seconds: 222,
+    octaves: 0,
     createdAt: NEVER,
     ...over,
   };
@@ -159,6 +178,8 @@ export function recording(over: Partial<Recording> = {}): Recording {
     songId: "s1",
     lyricsId: "l1",
     styleId: "st1",
+    tuneId: "",
+    tuneOctaves: 0,
     status: "done",
     createdAt: NEVER,
     finishedAt: NEVER,
@@ -250,6 +271,7 @@ export function thread(over: Partial<Thread> = {}): Thread {
     styles: [style()],
     recordings: [recording()],
     covers: [],
+    tunes: [],
     sheets: [],
     exclusions: [],
     answering: false,

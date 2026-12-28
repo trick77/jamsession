@@ -1,6 +1,6 @@
 import { cancel, type Item, type Recording } from "../api";
 import { copy } from "../copy";
-import { cardId } from "../model";
+import { awaitedTune, cardId } from "../model";
 import { useSong } from "../song/context";
 import { Badge, Card } from "./Card";
 
@@ -24,6 +24,7 @@ export function ProgressCard(props: { item: Item; recording: Recording }) {
   let note = copy.progress.queued;
   if (worker === "away") note = copy.progress.away;
   else if (worker === "loading") note = copy.progress.loading;
+  else if (awaitedTune(thread, props.recording)) note = copy.progress.tune;
   else if (running) note = copy.progress.running(number, takes.length);
   return (
     <Card

@@ -11,9 +11,9 @@ import (
 // Prompt versions, recorded with every call so that results can later be compared by the prompt that made them.
 // Bump one whenever its prompt changes in substance.
 const (
-	PromptDraft  = "draft-4"
-	PromptLyrics = "lyrics-3"
-	PromptStyle  = "style-4"
+	PromptDraft  = "draft-5"
+	PromptLyrics = "lyrics-4"
+	PromptStyle  = "style-5"
 	PromptNames  = "names-4"
 	PromptSheet  = "sheet-3"
 	PromptWords  = "words-2"
@@ -241,6 +241,18 @@ for its owner to read; carry it over into what you write. Keep the song
 recognisably theirs where nothing was asked otherwise. What the person asks for
 now outranks the profile, and a reference outranks the artist's usual sound.`
 
+// tuneRules is what a given melody means for the words and the style.
+const tuneRules = `A TUNE may be given: the recordings then follow the melody of a recording that
+exists, which the music model gets as notes. You never see it. Without a tune given,
+none of this applies; with one:
+- The words are this song's own: those you are given, or new ones. Never write words
+  of an existing song from memory because the melody is one that exists.
+- The words fill that melody: about ten to twelve sung lines for each minute of its
+  length, lines of a section close in syllable count. When its length is not known
+  yet, write for a song of about three minutes.
+- Tempo, key, metre and length come with the melody. Never newly set bpm, keyscale,
+  beats or seconds; the style is about voice, instruments, mood and production.`
+
 const jsonOnly = `Answer with ONLY one JSON object and nothing else: no prose, no code fences.`
 
 const draftSystem = `You write a complete, original song from a short idea, for a person with no music or
@@ -267,6 +279,8 @@ list of titles already taken.
 ` + referenceRules + `
 
 ` + artistRules + `
+
+` + tuneRules + `
 
 ` + exclusionRules + `
 
@@ -302,6 +316,10 @@ HOW THE ARTIST'S LYRICS SPEAK may be given (who speaks, the tone, the subjects).
 The lines you rewrite keep to it. It is never a reason to touch a line the
 instruction leaves alone, and the instruction outranks it.
 
+` + tuneRules + `
+A tune is never a reason to touch a line the instruction leaves alone either; a line
+you rewrite keeps its syllable count, so that it still sits on the melody.
+
 ` + lyricFormat + `
 
 ` + lyricCraftRules + `
@@ -334,6 +352,8 @@ says to keep.
 
 HOW THE ARTIST USUALLY SOUNDS may be given. Without a reference, a
 change stays within it unless the instruction leads away from it.
+
+` + tuneRules + `
 
 ` + captionRules + `
 
@@ -415,6 +435,7 @@ func draftUser(req DraftRequest) string {
 	b.WriteString(artistBlock("How the artist's music usually sounds", req.ArtistSound))
 	b.WriteString(artistBlock("How the artist's lyrics speak", req.ArtistVoice))
 	b.WriteString(artistBlock("What has worked for the artist before", req.ArtistProven))
+	b.WriteString(tuneBlock(req.Tune))
 	idea, said := strings.TrimSpace(req.Idea), strings.TrimSpace(req.Said)
 	if idea == "" {
 		idea, said = said, ""
@@ -443,6 +464,18 @@ func artistBlock(label, text string) string {
 	return label + ": " + text + "\n\n"
 }
 
+// tuneBlock says that the song follows a tune, and how long that is.
+func tuneBlock(t *Tune) string {
+	switch {
+	case t == nil:
+		return ""
+	case t.Seconds <= 0:
+		return "Tune: given, its length is not known yet\n\n"
+	}
+	s := int(t.Seconds)
+	return fmt.Sprintf("Tune: given, %d:%02d long\n\n", s/60, s%60)
+}
+
 func styleBlock(st store.Style) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "caption: %s\nsummary: %s\ngenre: %s\n", orNone(st.Caption), orNone(st.Summary), orNone(st.Genre))
@@ -462,6 +495,7 @@ func lyricsUser(req LyricsRequest) string {
 	fmt.Fprintf(&b, "Exclusions:%s\n\n", list(req.Exclusions))
 	fmt.Fprintf(&b, "How the song sounds: %s\n\n", orNone(req.Style.Caption))
 	b.WriteString(artistBlock("How the artist's lyrics speak", req.ArtistVoice))
+	b.WriteString(tuneBlock(req.Tune))
 	fmt.Fprintf(&b, "Language of the lyrics: %s\n\n", orNone(req.Language))
 	fmt.Fprintf(&b, "Current lyrics:\n%s\n\n", req.Lyrics)
 	sung := SungLines(req.Lyrics)
@@ -485,6 +519,7 @@ func styleUser(req StyleRequest) string {
 	fmt.Fprintf(&b, "Current style:\n%s\n\n", styleBlock(req.Style))
 	b.WriteString(artistBlock("How the artist's music usually sounds", req.ArtistSound))
 	b.WriteString(referenceBlock(req.Sheet))
+	b.WriteString(tuneBlock(req.Tune))
 	instruction := strings.TrimSpace(req.Instruction)
 	if instruction == "" && req.Sheet != nil {
 		instruction = "Write the style from the reference."

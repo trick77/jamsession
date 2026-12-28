@@ -9,15 +9,39 @@ export function clock(seconds: number): string {
 // "a min" → "A minor", "Bb major" → "B♭ major": one spelling, however the music model wrote it. Anything else
 // stays as it came.
 export function keyName(keyscale: string): string {
+  const key = parseKey(keyscale);
+  if (!key) return keyscale.trim();
+  return key.minor ? copy.key.minor(key.note) : copy.key.major(key.note);
+}
+
+function parseKey(keyscale: string): { note: string; minor: boolean } | null {
   const m = /^([A-Ga-g])\s*([#♯b♭]?)\s*(major|minor|maj|min|m)?$/i.exec(
     keyscale.trim(),
   );
-  if (!m) return keyscale.trim();
+  if (!m) return null;
   let note = m[1].toUpperCase();
   if (m[2] === "#" || m[2] === "♯") note += "♯";
   if (m[2] === "b" || m[2] === "♭") note += "♭";
-  const minor = /^m(in(or)?)?$/i.test(m[3] ?? "");
-  return minor ? copy.key.minor(note) : copy.key.major(note);
+  return { note, minor: /^m(in(or)?)?$/i.test(m[3] ?? "") };
+}
+
+function pace(bpm: number): string {
+  if (bpm < 70) return copy.tune.pace.slow;
+  if (bpm < 95) return copy.tune.pace.ratherSlow;
+  if (bpm < 115) return copy.tune.pace.medium;
+  if (bpm < 145) return copy.tune.pace.ratherFast;
+  return copy.tune.pace.fast;
+}
+
+// "3:42, rather fast, in a minor key": the same values for someone who cannot name a tempo or a key. What is not
+// known is left out.
+export function feel(f: Facts): string {
+  const parts: string[] = [];
+  if (f.seconds) parts.push(clock(f.seconds));
+  if (f.bpm) parts.push(pace(f.bpm));
+  const key = parseKey(f.keyscale ?? "");
+  if (key) parts.push(key.minor ? copy.tune.minor : copy.tune.major);
+  return parts.join(", ");
 }
 
 export type Facts = {

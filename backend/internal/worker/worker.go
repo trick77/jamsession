@@ -59,13 +59,19 @@ type Server struct {
 	lock      *os.File            // the render lock while it is ours
 	holds     int                 // record requests between taking the lock and knowing their takes
 	pending   map[string]struct{} // takes the lock is held for
-	listening bool                // the lock is held for a lines request, which shares it with no take
+	listening bool                // the lock is held for a lines or tunes request, which shares it with no take
 	watching  bool
 	answers   map[string]*answer // record requests by their key, under way or answered
 	answered  []string           // the keys of the answered ones, oldest first
 
-	// aligning holds a value while a lines request is at work: the next one waits for the slot.
-	aligning chan struct{}
+	// What the service last said about its transcriber, when, and whether it is being asked right now.
+	tunesReady, tunesAsking bool
+	tunesAt                 time.Time
+
+	// listener holds a value while a lines or tunes request is at work: the next one waits for the slot.
+	listener chan struct{}
+	// tuneBytes is workerapi.MaxTuneBytes; a test sets less.
+	tuneBytes int64
 }
 
 // takeID is the service's id format. Checked on every route: an id also names a file in TmpDir.
@@ -95,7 +101,7 @@ func New(cfg Config) (*Server, error) {
 	entries, _ := os.ReadDir(cfg.TmpDir)
 	for _, e := range entries {
 		if n := e.Name(); strings.HasSuffix(n, partSuffix) || strings.HasSuffix(n, flacSuffix) ||
-			strings.HasSuffix(n, lyricsSuffix) {
+			strings.HasSuffix(n, lyricsSuffix) || strings.HasSuffix(n, tuneSuffix) {
 			_ = os.Remove(filepath.Join(cfg.TmpDir, n))
 		}
 	}
@@ -103,7 +109,7 @@ func New(cfg Config) (*Server, error) {
 	s := &Server{
 		cfg: cfg, log: cfg.Log, music: newMusic(cfg.MusicURL), ctx: ctx, cancel: cancel,
 		takes: map[string]*take{}, encodes: map[string]*encodeCall{}, pending: map[string]struct{}{},
-		answers: map[string]*answer{}, aligning: make(chan struct{}, 1),
+		answers: map[string]*answer{}, listener: make(chan struct{}, 1), tuneBytes: workerapi.MaxTuneBytes,
 	}
 	s.prune()
 	return s, nil
@@ -133,6 +139,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET "+workerapi.PathTakes+"/{id}/audio.mp3", s.oneTake(s.audio))
 	mux.HandleFunc("POST "+workerapi.PathTakes+"/{id}/retake", s.oneTake(s.retake))
 	mux.HandleFunc("POST "+workerapi.PathTakes+"/{id}/lines", s.oneTake(s.lines))
+	mux.HandleFunc("POST "+workerapi.PathTunes, s.tunes)
 	return mux
 }
 
@@ -156,6 +163,7 @@ func (s *Server) info(w http.ResponseWriter, r *http.Request) {
 	if in, err := s.music.info(ctx); err == nil {
 		out.Ready = in.Readiness == "ready"
 		out.Busy = in.Busy
+		out.Tunes = s.canTune()
 		out.Model = in.Model
 		if out.Model == "" {
 			out.Model = s.music.startedModel(ctx)

@@ -6,6 +6,7 @@ import { NamesCard } from "../cards/NamesCard";
 import { NoteCard } from "../cards/NoteCard";
 import { RecordingCard } from "../cards/RecordingCard";
 import { StyleCard } from "../cards/StyleCard";
+import { TuneCard } from "../cards/TuneCard";
 import { copy } from "../copy";
 import { marksOf } from "../model";
 import { useSong } from "./context";
@@ -41,6 +42,8 @@ function Entry({ item }: { item: Item }) {
       return <CoverCard item={item} />;
     case "sheet":
       return <SheetCard item={item} />;
+    case "tune":
+      return <TuneCard item={item} />;
     default:
       // A kind a newer server knows and this page does not.
       return null;

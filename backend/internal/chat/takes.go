@@ -390,6 +390,9 @@ func (t *turn) recordFrom(a recordFromArgs) (string, error) {
 		note = fmt.Sprintf(" It is recorded from the text and style %s was made from, NOT from those that count "+
 			"now: a changed text or style is heard only in a whole new recording (%s).", src.of(), toolRecord)
 	}
+	if other := otherTune(th, src.rec); other != "" {
+		note += fmt.Sprintf(" %s was %s, and the new take is too.", src.of(), other)
+	}
 	at := clock(seconds)
 	return fmt.Sprintf("Recording from %s of %s started: one new take. The beginning up to %s is kept as it is, "+
 		"the rest is recorded again; it takes a few minutes. The new take does NOT replace anything: %s stays "+

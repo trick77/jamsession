@@ -1460,6 +1460,7 @@ func TestStatus(t *testing.T) {
 		"ready":   {workerapi.Info{Ready: true, Model: "flash"}, nil, api.Status{Worker: api.WorkerReady, Model: "flash"}},
 		"busy":    {workerapi.Info{Ready: true, Busy: true, Model: "yue2"}, nil, api.Status{Worker: api.WorkerBusy, Model: "yue2"}},
 		"loading": {workerapi.Info{Busy: true}, nil, api.Status{Worker: api.WorkerLoading}},
+		"tunes":   {workerapi.Info{Ready: true, Tunes: true}, nil, api.Status{Worker: api.WorkerReady, Tunes: true}},
 		"503":     {workerapi.Info{}, &StatusError{Code: 503}, api.Status{Worker: api.WorkerLoading}},
 		"away":    {workerapi.Info{Model: "stale"}, errors.New("no route to host"), api.Status{Worker: api.WorkerAway}},
 	} {

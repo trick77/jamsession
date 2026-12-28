@@ -38,8 +38,8 @@ type Album struct {
 // Table: -
 type named struct{ id, name string }
 
-// Song is one song and its conversation. LyricsID, StyleID, TakeID and CoverID name the versions that count
-// ("Stand"); empty means none yet.
+// Song is one song and its conversation. LyricsID, StyleID, TakeID, CoverID and TuneID name the versions that
+// count ("Stand"); empty means none yet, for the tune also none any more.
 //
 // Table: songs
 type Song struct {
@@ -55,6 +55,8 @@ type Song struct {
 	StyleID  string `json:"styleId"`
 	TakeID   string `json:"takeId"`
 	CoverID  string `json:"coverId"`
+	// TuneID is the tune new recordings follow; it is always one that is ready.
+	TuneID string `json:"tuneId"`
 	// Hue is the page colour for the song: its current cover's, else its artist's; -1 for neither. Not stored.
 	Hue       int       `json:"hue"`
 	CreatedAt time.Time `json:"createdAt"`
@@ -131,6 +133,44 @@ type Cover struct {
 	CostNanoUSD int64     `json:"costNanoUsd"`
 	Error       string    `json:"-"`
 	CreatedAt   time.Time `json:"createdAt"`
+}
+
+// Tune statuses.
+const (
+	// TuneListening is a tune whose recording waits to be listened to or is being listened to.
+	TuneListening = "listening"
+	TuneReady     = "ready"
+	// TuneFailed is a tune nothing could be heard in, TuneCancelled one whose listening the person stopped.
+	TuneFailed    = "failed"
+	TuneCancelled = "cancelled"
+)
+
+// Tune is a recording of an existing song that was dropped on this one: new recordings follow its melody, in the
+// song's own style and with its own lyrics. BPM, Beats (per bar) and Seconds are 0, and Keyscale empty, where the
+// listening did not tell.
+//
+// Table: tunes
+type Tune struct {
+	ID     string `json:"id"`
+	SongID string `json:"songId"`
+	// Name is the dropped file's name, for the reader.
+	Name   string `json:"name"`
+	Status string `json:"status"`
+	// File is the dropped audio's name below the data directory; empty once the listening ended.
+	File string `json:"-"`
+	// Score is the melody in ABC notation, for the music model alone; empty until the tune is ready.
+	Score    string `json:"-"`
+	HasScore bool   `json:"hasScore"`
+	BPM      int    `json:"bpm"`
+	Keyscale string `json:"keyscale"`
+	Beats    int    `json:"beats"`
+	// Seconds is the length of the dropped recording.
+	Seconds float64 `json:"seconds"`
+	// Octaves moves the sung line by whole octaves, -2 to 2; 0 leaves it where the recording has it.
+	Octaves int `json:"octaves"`
+	// Error is for the log, never for the reader.
+	Error     string    `json:"-"`
+	CreatedAt time.Time `json:"createdAt"`
 }
 
 // Source is a page a style sheet was written from.
@@ -222,6 +262,11 @@ type Recording struct {
 	KeepSeconds  float64 `json:"keepSeconds"`
 	// Model is the music model that recorded the takes, as the worker names it; empty while unknown.
 	Model string `json:"model"`
+	// TuneID is the tune the takes follow; empty for none. A queued recording whose tune is still listened to waits
+	// for it.
+	TuneID string `json:"tuneId"`
+	// TuneOctaves is the tune's Octaves as they were when the recording started; 0 while it is queued.
+	TuneOctaves int `json:"tuneOctaves"`
 	// Led is the take of this recording that the queue itself made the song's current one; empty when it made
 	// none, or when the user has chosen a take since.
 	Led   string `json:"-"`
@@ -318,10 +363,11 @@ const (
 	ItemNote      = "note"
 	ItemCover     = "cover"
 	ItemSheet     = "sheet"
+	ItemTune      = "tune"
 )
 
 // Item is one entry of a song's thread: something said, or a card. Ref names the row a card shows (lyrics, style,
-// recording, cover, sheet). Data is JSON by kind, or empty:
+// recording, cover, sheet, tune). Data is JSON by kind, or empty:
 //
 //	user       {"marks": [api.Mark]}
 //	assistant  {"suggestions": ["...", ...]}   at most three next things to say
@@ -385,6 +431,7 @@ type Thread struct {
 	Styles     []Style     `json:"styles"`
 	Recordings []Recording `json:"recordings"`
 	Covers     []Cover     `json:"covers"`
+	Tunes      []Tune      `json:"tunes"`
 	// Sheets are the style sheets the thread's cards show.
 	Sheets     []Sheet     `json:"sheets"`
 	Exclusions []Exclusion `json:"exclusions"`

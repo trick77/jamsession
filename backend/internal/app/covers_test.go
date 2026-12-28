@@ -148,7 +148,7 @@ func TestDeleteSong_Covers(t *testing.T) {
 	before := r.cancels.all()
 	r.want(r.do(http.MethodDelete, "/api/songs/"+other.ID, nil), http.StatusNoContent)
 	r.gone(kept.File)
-	want := slices.Concat(before, []string{"answer " + other.ID, "recording " + other.ID})
+	want := slices.Concat(before, []string{"answer " + other.ID, "recording " + other.ID, "tune " + other.ID})
 	if got := r.cancels.all(); !slices.Equal(got, want) {
 		t.Fatalf("cancelled %v, want %v", got, want)
 	}

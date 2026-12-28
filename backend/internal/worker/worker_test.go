@@ -55,6 +55,7 @@ func TestNewClearsLeftoversAndOldMP3s(t *testing.T) {
 	}
 	part := write(idA+"-1.mp3.part", 0)
 	flac := write(idA+"-1.flac", 0)
+	tune := write("1.tune", 0)
 	old := write(idB+".mp3", 2*keepMP3)
 	fresh := write(idC+".mp3", 0)
 	srv, err := New(Config{MusicURL: "http://127.0.0.1:1", TmpDir: tmp, LockPath: filepath.Join(tmp, "l"), Encode: FFmpeg("x")})
@@ -62,7 +63,7 @@ func TestNewClearsLeftoversAndOldMP3s(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer srv.Close()
-	for _, gone := range []string{part, flac, old} {
+	for _, gone := range []string{part, flac, tune, old} {
 		if _, err := os.Stat(gone); err == nil {
 			t.Errorf("%s survived", filepath.Base(gone))
 		}
