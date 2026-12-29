@@ -41,7 +41,7 @@ services:
     read_only: true
     cap_drop: [ALL]
     security_opt:
-      - no-new-privileges:true
+      - no-new-privileges=true
     # Named one by one, not env_file: the Porkbun keys in .env are Caddy's, never the app's.
     environment:
       TZ: ${TIMEZONE}
